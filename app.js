@@ -1050,7 +1050,7 @@ const A = {
 
   // Account and Google Drive sync
   'drive-on': () => signIn(),
-  'drive-now': () => tokenOk() ? syncNow(true) : resumeSync(),
+  'drive-now': () => { SY.wantLog = true; return tokenOk() ? syncNow(true) : resumeSync(); },
   'drive-off': () => signOut(),
   'drive-wipe': () => deleteAccountData(),
   'guest-ok': () => { LS.set('mb-guest-ok', '1'); render(); },
@@ -1486,10 +1486,24 @@ const GAPI = 'https://www.googleapis.com';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 const DRIVE_OK = !!GOOGLE_CLIENT_ID && !FRAMED;
 const PREFIX = { questions: 'q', modules: 'm', attempts: 'a' }, STORE_OF = { q: 'questions', m: 'modules', a: 'attempts' };
-const SY = { on: false, user: null, token: '', exp: 0, ids: new Map(), usage: null, running: null, again: false, full: false, timer: 0, msg: '', err: '', last: 0, bulk: false, autoTried: false };
+const GAUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
+const SCOPES = `openid email profile ${DRIVE_SCOPE}`;
+const SY = { on: false, user: null, token: '', exp: 0, ids: new Map(), remote: null, listedAt: 0, usage: null, running: null, again: false, fresh: false, timer: 0, msg: '', err: '', last: 0, bulk: false, hiding: false, autoAt: 0, silentAt: 0, log: [], wantLog: false, curChanged: false };
 // Site storage can be blocked, and then even reading it throws.
 function store_(kind) { return { get: k => { try { return kind().getItem(k); } catch { return null; } }, set: (k, v) => { try { v == null ? kind().removeItem(k) : kind().setItem(k, v); } catch {} } }; }
-const LS = store_(() => localStorage), SS = store_(() => sessionStorage);
+const LS = store_(() => localStorage);
+// This device, as the other devices see it in the sync log.
+const DEVICE = LS.get('mb-device') || (() => { const d = uid(); LS.set('mb-device', d); return d; })();
+const DEVICE_NAME = /iPhone|iPad/.test(navigator.userAgent) ? 'iPhone or iPad' : /Android/.test(navigator.userAgent) ? 'Android phone' : /Mac/.test(navigator.userAgent) ? 'Mac' : /Windows/.test(navigator.userAgent) ? 'Windows PC' : /CrOS/.test(navigator.userAgent) ? 'Chromebook' : /Linux/.test(navigator.userAgent) ? 'Linux PC' : 'other device';
+const tokenKey = () => `mb-drive-token-${SY.user?.id || ''}`;
+function setToken(token, seconds) {
+  SY.token = token; SY.exp = Date.now() + seconds * 1000;
+  LS.set(tokenKey(), JSON.stringify({ token, exp: SY.exp }));
+}
+function loadToken() {
+  try { const t = JSON.parse(LS.get(tokenKey())); if (t?.token && t.exp > Date.now()) { SY.token = t.token; SY.exp = t.exp; } } catch {}
+}
+function loadLog() { try { SY.log = JSON.parse(LS.get(`mb-synclog-${backend === 'server' ? 'server' : SPACE_DB}`) || '[]'); } catch { SY.log = []; } }
 // Accounts with a space in this browser: Google user id -> { db, name, first, email, photo }.
 function accounts() { try { return JSON.parse(LS.get('mb-accounts') || '{}'); } catch { return {}; } }
 const saveAccounts = all => LS.set('mb-accounts', JSON.stringify(all));
@@ -1498,12 +1512,15 @@ const guestDb = () => LS.get('mb-guest-db') || 'module-builder-browser';
 let J = {};
 const jKey = (db = SPACE_DB) => backend === 'server' ? 'mb-sync-server' : `mb-sync-${db}`;
 const saveJournal = () => LS.set(jKey(), JSON.stringify(J));
-function loadJournal() { try { J = JSON.parse(LS.get(jKey()) || '{}'); } catch { J = {}; } }
+function loadJournal() { try { J = JSON.parse(LS.get(jKey()) || '{}'); } catch { J = {}; } loadLog(); }
 function touched(store, id, gone) {
   if (!DRIVE_OK) return;
-  J[`${PREFIX[store]}-${id}`] = gone ? { t: Date.now(), up: 1, gone: 1 } : { t: Date.now(), up: 1 };
+  const k = `${PREFIX[store]}-${id}`, j = { t: Date.now(), up: 1 };
+  if (J[k]?.r) j.r = J[k].r;   // which Drive version this change builds on
+  if (gone) j.gone = 1;
+  J[k] = j;
   saveJournal();
-  if (SY.on && !SY.timer) SY.timer = setTimeout(() => { SY.timer = 0; syncNow(false); }, 8000);
+  if (SY.on && !SY.timer) SY.timer = setTimeout(() => { SY.timer = 0; syncNow(false); }, 10000);
 }
 const tokenOk = () => !!SY.token && Date.now() < SY.exp - 60e3;
 const pendingCount = () => Object.values(J).filter(j => j.up).length;
@@ -1551,24 +1568,48 @@ function getToken(consent) {
   return new Promise((res, rej) => {
     if (!window.google?.accounts?.oauth2) { loadGis().catch(() => {}); return rej(new Error('Google sign-in is still loading. Try again in a moment')); }
     google.accounts.oauth2.initTokenClient({
-      client_id: GOOGLE_CLIENT_ID, scope: `openid email profile ${DRIVE_SCOPE}`,
+      client_id: GOOGLE_CLIENT_ID, scope: SCOPES,
       prompt: consent ? 'select_account' : '', login_hint: SY.user?.email || undefined,
       callback: r => {
         if (r.error) return rej(new Error(r.error_description || r.error));
         // Google lets people untick the Drive permission; without it there is nothing to sync to.
         if (google.accounts.oauth2.hasGrantedAllScopes?.(r, DRIVE_SCOPE) === false) return rej(new Error('Module Builder needs the permission to use its own folder in your Google Drive. Sign in again and leave that box ticked'));
-        SY.token = r.access_token; SY.exp = Date.now() + r.expires_in * 1000;
-        SS.set('mb-drive-token', JSON.stringify({ token: SY.token, exp: SY.exp }));
+        setToken(r.access_token, r.expires_in);
         res();
       },
       error_callback: e => rej(new Error(e.type === 'popup_closed' ? 'the Google window was closed' : e.type === 'popup_failed_to_open' ? 'the browser blocked the Google window' : e.message || e.type)),
     }).requestAccessToken();
   });
 }
+// Google can renew the sign-in without a window while the person is signed in to Google in this browser: a hidden
+// frame asks with prompt=none, and callback.html hands the answer back. It needs the callback address registered
+// with the Google client. Safari and Firefox keep Google's cookies out of frames, so there it fails quietly and
+// the next click opens the Google window instead.
+let silentP = null;
+function silentToken() {
+  if (!SY.on || !SY.user || !navigator.onLine) return Promise.resolve(false);
+  if (silentP) return silentP;
+  return silentP = new Promise(res => {
+    const nonce = uid(), f = document.createElement('iframe');
+    const done = ok => { clearTimeout(tm); removeEventListener('message', onMsg); f.remove(); silentP = null; SY.silentAt = Date.now(); if (ok) syncMsg(''); res(ok); };
+    const onMsg = e => {
+      if (e.origin !== location.origin || e.source !== f.contentWindow || typeof e.data !== 'string' || !e.data.startsWith('mb-token:')) return;
+      const p = new URLSearchParams(e.data.slice(9).replace(/^#/, ''));
+      if (p.get('state') !== nonce) return;
+      if (p.get('access_token') && +p.get('expires_in') > 120) { setToken(p.get('access_token'), +p.get('expires_in')); done(true); } else done(false);
+    };
+    addEventListener('message', onMsg);
+    const tm = setTimeout(() => done(false), 12000);
+    const u = new URL(GAUTH);
+    for (const [k, v] of Object.entries({ client_id: GOOGLE_CLIENT_ID, redirect_uri: new URL('callback.html', location.href).href, response_type: 'token', scope: SCOPES, prompt: 'none', login_hint: SY.user.email || '', state: nonce, include_granted_scopes: 'true' })) u.searchParams.set(k, v);
+    f.src = u.href; f.hidden = true; f.setAttribute('aria-hidden', 'true'); f.title = 'Google sign-in';
+    document.body.append(f);
+  });
+}
 async function gfetch(path, opt = {}, tries = 0) {
   if (!tokenOk()) throw Object.assign(new Error('signed out'), { auth: true });
   const r = await fetch(GAPI + path, { ...opt, headers: { ...opt.headers, Authorization: `Bearer ${SY.token}` } });
-  if (r.status === 401) { SY.token = ''; SS.set('mb-drive-token', null); throw Object.assign(new Error('signed out'), { auth: true }); }
+  if (r.status === 401) { SY.token = ''; LS.set(tokenKey(), null); throw Object.assign(new Error('signed out'), { auth: true }); }
   if ((r.status === 429 || r.status === 403 || r.status >= 500) && tries < 5) {
     await new Promise(res => setTimeout(res, 1000 * 2 ** tries + Math.random() * 500));
     return gfetch(path, opt, tries + 1);
@@ -1577,63 +1618,153 @@ async function gfetch(path, opt = {}, tries = 0) {
   return r;
 }
 async function driveList() {
-  const out = new Map();
+  const out = new Map(), extra = [];
   let page = '', bytes = 0;
   do {
     const r = await (await gfetch(`/drive/v3/files?spaces=appDataFolder&pageSize=1000&fields=nextPageToken,files(id,name,size,appProperties)${page ? '&pageToken=' + encodeURIComponent(page) : ''}`)).json();
     for (const f of r.files) {
       bytes += +f.size || 0;
       const k = f.name.replace(/\.json$/, ''), t = +f.appProperties?.t || 0, old = out.get(k);
-      if (!old || t > old.t) out.set(k, { id: f.id, t, gone: f.appProperties?.gone === '1' });
+      const me = { id: f.id, t, gone: f.appProperties?.gone === '1', dn: f.appProperties?.d === DEVICE ? '' : f.appProperties?.dn || '' };
+      if (!old) out.set(k, me);
+      else if (t > old.t) { extra.push(old.id); out.set(k, me); }
+      else extra.push(f.id);
     }
     page = r.nextPageToken;
   } while (page);
   SY.usage = { files: out.size, bytes };
+  SY.listedAt = Date.now();
+  // Two devices once created the same file at the same moment: the older copies go, in the background.
+  if (extra.length) pool(extra, id => gfetch(`/drive/v3/files/${id}`, { method: 'DELETE' }).catch(() => {}), '').catch(() => {});
   return out;
 }
 async function driveWrite(k, t, body, gone) {
-  const id = SY.ids.get(k), meta = { appProperties: { t: String(t), gone: gone ? '1' : '0' } };
+  const id = SY.ids.get(k), meta = { appProperties: { t: String(t), gone: gone ? '1' : '0', d: DEVICE, dn: DEVICE_NAME } };
   if (!id) Object.assign(meta, { name: `${k}.json`, parents: ['appDataFolder'] });
   const form = new FormData();
   form.append('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
   form.append('file', new Blob([body], { type: 'application/json' }));
-  const r = await (await gfetch(`/upload/drive/v3/files${id ? '/' + id : ''}?uploadType=multipart&fields=id`, { method: id ? 'PATCH' : 'POST', body: form })).json();
+  // While the tab is closing, small uploads are marked to finish after it has gone.
+  const r = await (await gfetch(`/upload/drive/v3/files${id ? '/' + id : ''}?uploadType=multipart&fields=id`, { method: id ? 'PATCH' : 'POST', body: form, keepalive: SY.hiding && body.length < 50000 })).json();
   SY.ids.set(k, r.id);
 }
 
 // ----- sync -----
+// The journal entry of a record: t = time of the version this device has, r = the Drive stamp this device last
+// matched it against, up = this device changed it since. A sync lists Drive, and for every record whose Drive stamp
+// is not r, fetches Drive's copy and reconciles it with the local one before anything is uploaded. So a device
+// never overwrites a change it has not seen, and a session worked on from two computers ends up with the answers
+// from both. Deletions are markers (gone) and follow the same comparison.
 function localRecord(k) {
   const store = STORE_OF[k[0]], id = k.slice(2);
   return { store, id, v: store === 'questions' ? S.questions.get(id) : S[store].find(x => x.id === id) };
 }
-async function pushOne(k) {
-  const j = J[k];
-  if (!j?.up) return 0;
-  const { store, v } = localRecord(k);
-  if (j.gone ? !SY.ids.has(k) : !v) { if (J[k] === j) delete j.up; return 0; }   // nothing on Drive to mark, or gone already
-  await driveWrite(k, j.t, j.gone ? '{}' : JSON.stringify(store === 'questions' ? await packQuestion(v) : v), j.gone);
-  if (J[k] === j) delete j.up;   // a change made during the upload stays queued
-  return 1;
+// JSON with sorted keys, so two records can be compared regardless of the order their fields were set in.
+function stable(v) {
+  if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+  if (v && typeof v === 'object' && !(v instanceof Blob)) return `{${Object.keys(v).sort().map(k => v[k] === undefined ? '' : `${JSON.stringify(k)}:${stable(v[k])}`).filter(Boolean).join(',')}}`;
+  return JSON.stringify(v) ?? 'null';
 }
-async function pullOne([k, r]) {
-  const { store, id, v } = localRecord(k), before = J[k];
-  // The session open on this screen is this device's to save, so it wins.
-  if (store === 'attempts' && S.cur?.id === id) { J[k] = { t: Date.now(), up: 1 }; return; }
-  if (r.gone) {
-    if (v) {
-      await del(store, id, true);
-      if (store === 'questions') S.questions.delete(id); else S[store] = S[store].filter(x => x.id !== id);
-    }
-  } else {
-    const rec = await (await gfetch(`/drive/v3/files/${r.id}?alt=media`)).json();
-    if (store === 'questions') S.questions.set(id, await saveQuestion(unpackQuestion(rec), true));
-    else {
-      await put(store, rec, true);
-      const i = S[store].findIndex(x => x.id === id);
-      if (i >= 0) S[store][i] = rec; else S[store].push(rec);
-    }
+const minOf = (a, b) => a == null ? b : b == null ? a : Math.min(a, b);
+const maxOf = (a, b) => a == null ? b : b == null ? a : Math.max(a, b);
+// Two versions of one session become one that has everything either device recorded. Per question, a checked
+// answer is final and beats an unchecked one; otherwise the later version wins. Times and positions take the
+// further-along value. The later version supplies everything else.
+function mergeAttempt(x, xt, y, yt) {
+  const [L, E] = xt >= yt ? [x, y] : [y, x];
+  const m = { ...E, ...L };
+  m.answers = { ...E.answers, ...L.answers };
+  for (const id of Object.keys(E.answers || {})) if (E.checked?.[id] && !L.checked?.[id]) m.answers[id] = E.answers[id];
+  m.checked = { ...E.checked, ...L.checked };
+  m.checkedAt = { ...L.checkedAt };
+  for (const [id, t] of Object.entries(E.checkedAt || {})) m.checkedAt[id] = minOf(m.checkedAt[id], t);
+  m.why = { ...E.why, ...L.why };
+  m.self = { ...E.self, ...L.self };
+  m.marked = { ...E.marked, ...L.marked };
+  m.struck = { ...E.struck, ...L.struck };
+  if (E.qtime || L.qtime) {
+    m.qtime = { ...L.qtime };
+    for (const [id, s] of Object.entries(E.qtime || {})) m.qtime[id] = maxOf(m.qtime[id], s);
   }
-  if (J[k] === before) J[k] = r.gone ? { t: r.t, gone: 1 } : { t: r.t };
+  m.elapsed = maxOf(E.elapsed, L.elapsed) || 0;
+  m.remaining = minOf(E.remaining, L.remaining) ?? null;
+  m.idx = maxOf(E.idx, L.idx) || 0;
+  m.finishedAt = E.finishedAt && L.finishedAt ? Math.min(E.finishedAt, L.finishedAt) : L.finishedAt || E.finishedAt || null;
+  return m;
+}
+// Questions: the later version, keeping every test label either side had. Modules: the later version.
+function mergeRecord(store, x, xt, y, yt) {
+  if (store === 'attempts') return mergeAttempt(x, xt, y, yt);
+  const [L, E] = xt >= yt ? [x, y] : [y, x];
+  if (store === 'questions' && (E.tests?.length || L.tests?.length)) return { ...L, tests: [...new Set([...(E.tests || []), ...(L.tests || [])])] };
+  return L;
+}
+async function fetchRemote(r) { return (await gfetch(`/drive/v3/files/${r.id}?alt=media`)).json(); }
+// Stores a record that came from Drive or a merge, and updates the screen's copy of it.
+async function adopt(store, id, rec) {
+  if (store === 'questions') {
+    const old = S.questions.get(id);
+    if (old && old.kind !== 'text') for (const c of Object.values(cropsOf(old))) if (c?.url?.startsWith('blob:')) URL.revokeObjectURL(c.url);
+    S.questions.set(id, await saveQuestion(unpackQuestion(rec), true));
+    return;
+  }
+  await put(store, rec, true);
+  const i = S[store].findIndex(x => x.id === id);
+  if (i >= 0) {
+    // The session on screen keeps its identity, so the timer and the page keep working on the same object.
+    if (store === 'attempts' && S.cur?.id === id) { Object.assign(S.cur, rec); SY.curChanged = true; } else S[store][i] = rec;
+  } else S[store].push(rec);
+}
+async function dropLocal(store, id) {
+  await del(store, id, true);
+  if (store === 'questions') S.questions.delete(id); else S[store] = S[store].filter(x => x.id !== id);
+  if (S.cur?.id === id) S.cur = null;
+}
+// Compares one record with Drive's copy and leaves the journal saying what, if anything, still needs uploading.
+// n counts what happened, for the log.
+async function reconcile(k, r, n) {
+  const { store, id, v } = localRecord(k), j = J[k] || {};
+  const remoteChanged = r && r.t !== j.r;
+  if (!remoteChanged) {
+    if (!r && v && !j.up) J[k] = { t: j.t || Date.now(), up: 1 };          // Drive lacks it: upload
+    else if (!r && !v && j.gone) delete J[k];                                 // deleted on both sides
+    else if (!r && !v) delete J[k];
+    return;
+  }
+  if (r.gone) {
+    if (v && j.up && !j.gone && j.t > r.t) { J[k] = { ...j, up: 1 }; return; }   // edited here after the delete elsewhere: keep
+    if (v) { await dropLocal(store, id); n.removed++; }
+    J[k] = { t: r.t, r: r.t, gone: 1 };
+    return;
+  }
+  if (j.gone && j.up && j.t > r.t) { J[k] = { ...j, r: r.t }; return; }       // deleted here after the change elsewhere: delete
+  if (!v) {
+    await adopt(store, id, await fetchRemote(r));
+    n.pulled[store]++; n.from.add(r.dn || '');
+    J[k] = { t: r.t, r: r.t };
+    return;
+  }
+  // Both have it. A question that was never synced here is taken to be the same question (same id); anything
+  // else is fetched and merged.
+  if (!j.up && !j.r && store === 'questions') { J[k] = { t: r.t, r: r.t }; return; }
+  const theirs = await fetchRemote(r);
+  const mine = store === 'questions' ? await packQuestion(v) : v;
+  // Sessions are always merged: a union loses nothing, and it repairs copies that drifted apart in the past.
+  const merged = j.up || !j.r || store === 'attempts' ? mergeRecord(store, mine, j.t || 0, theirs, r.t) : theirs;
+  const same = stable(merged) === stable(theirs);
+  if (stable(merged) !== stable(mine) || store !== 'questions') await adopt(store, id, merged);
+  if (j.up && !same) n.merged++; else if (same) n.pulled[store]++, n.from.add(r.dn || '');
+  J[k] = same ? { t: r.t, r: r.t } : { t: Math.max(Date.now(), r.t + 1), r: r.t, up: 1 };
+}
+async function pushOne(k, n) {
+  const j = J[k];
+  if (!j?.up) return;
+  const { store, v } = localRecord(k);
+  if (j.gone ? !SY.ids.has(k) : !v) { if (J[k] === j) { delete j.up; if (!v && !j.gone) delete J[k]; } return; }
+  const t = j.t;
+  await driveWrite(k, t, j.gone ? '{}' : JSON.stringify(store === 'questions' ? await packQuestion(v) : v), j.gone);
+  if (J[k] === j) { delete j.up; j.r = t; }   // a change made during the upload stays queued
+  n.pushed[store]++;
 }
 // Runs fn over items four at a time, with progress in the sync status. Every so often, newly downloaded
 // questions are shown, unless the person is typing.
@@ -1650,61 +1781,65 @@ async function pool(items, fn, label, show) {
   };
   await Promise.all(Array.from({ length: Math.min(4, items.length) }, work));
 }
-// A full sync compares everything with Drive; a quick one only uploads this device's changes.
+const counts = () => ({ pulled: { questions: 0, modules: 0, attempts: 0 }, pushed: { questions: 0, modules: 0, attempts: 0 }, merged: 0, removed: 0, from: new Set() });
+const describe = (c, what) => Object.entries(c).filter(([, n]) => n).map(([s, n]) => plural(n, { questions: 'question', modules: 'module', attempts: 'session' }[s])).join(', ');
+function syncLog(text, err) {
+  SY.log.unshift({ t: Date.now(), text, err: !!err });
+  SY.log = SY.log.slice(0, 30);
+  LS.set(`mb-synclog-${backend === 'server' ? 'server' : SPACE_DB}`, JSON.stringify(SY.log));
+  if (S.view === 'account') render();
+}
+// One sync: list Drive (a listing from the last 30 s is reused for the quick uploads after an answer), reconcile
+// every record Drive changed and every record changed here, then upload what is pending.
 // Resolves to the number of records uploaded.
-function syncNow(full = true) {
+function syncNow(fresh = true) {
   if (!SY.on) return Promise.resolve(0);
-  if (SY.running) { SY.again = true; SY.full ||= full; return SY.running; }
+  if (SY.running) { SY.again = true; SY.fresh ||= fresh; return SY.running; }
   return SY.running = (async () => {
-    let pulled = 0, pushed = 0;
+    const n = counts();
+    let moved = 0;
     try {
-      if (!tokenOk() || !navigator.onLine) return 0;
+      if (!navigator.onLine) return 0;
+      if (!tokenOk() && !(await silentToken())) return 0;
       SY.err = ''; syncMsg('Syncing');
-      if (full || !SY.ids.size) {
-        const remote = await driveList();
-        SY.ids = new Map([...remote].map(([k, r]) => [k, r.id]));
-        // Records this space has never synced, such as a backup restored on two computers. A question with
-        // the same id is the same question, so it stays put. Of two copies of a session the one further along
-        // wins. Otherwise Drive's copy wins, and what Drive lacks goes up.
-        const keys = [...S.questions.keys()].map(id => `q-${id}`).concat(S.modules.map(m => `m-${m.id}`), S.attempts.map(a => `a-${a.id}`));
-        const both = [];
-        for (const k of keys) {
-          const r = remote.get(k);
-          if (J[k]) { if (!J[k].up && !r) J[k].up = 1; }   // synced before, missing from Drive now: put it back
-          else if (!r) J[k] = { t: Date.now(), up: 1 };
-          else if (r.gone) J[k] = { t: 1 };
-          else if (k[0] === 'q') J[k] = { t: r.t };
-          else if (k[0] === 'a') both.push([k, r]);
-          else J[k] = { t: 0 };
-        }
-        const progress = a => (a.finishedAt ? 1e9 : 0) + Object.keys(a.answers || {}).length * 1e5 + (a.elapsed || 0);
-        await pool(both, async ([k, r]) => {
-          const theirs = await (await gfetch(`/drive/v3/files/${r.id}?alt=media`)).json();
-          J[k] = progress(localRecord(k).v) > progress(theirs) ? { t: Math.max(Date.now(), r.t + 1), up: 1 } : { t: 0 };
-        }, 'Comparing');
-        for (const [p, what] of [['q', 'questions'], ['m', 'modules'], ['a', 'sessions']]) {
-          const pulls = [...remote].filter(([k, r]) => k[0] === p && (!J[k] || r.t > J[k].t));
-          await pool(pulls, pullOne, `Downloading your ${what}:`, p === 'q');
-          pulled += pulls.length;
-        }
-        if (pulled) S.modules.sort((a, b) => a.createdAt - b.createdAt);
-      }
-      const ups = Object.keys(J).filter(k => J[k].up);
-      await pool(ups, async k => { pushed += await pushOne(k); }, 'Uploading:');
-      if (full && pushed) await driveList();   // so the Account page counts what was just uploaded
+      if (fresh || !SY.remote || Date.now() - SY.listedAt > 30e3) SY.remote = await driveList();
+      const remote = SY.remote;
+      SY.ids = new Map([...remote].map(([k, r]) => [k, r.id]));
+      // Journals written before Drive stamps were kept: a synced record's stamp equalled its own time.
+      for (const j of Object.values(J)) if (j.r === undefined && !j.up && j.t) j.r = j.t;
+      const keys = new Set([...remote.keys(), ...Object.keys(J), ...[...S.questions.keys()].map(id => `q-${id}`), ...S.modules.map(m => `m-${m.id}`), ...S.attempts.map(a => `a-${a.id}`)]);
+      const work = [...keys].filter(k => { const r = remote.get(k), j = J[k]; return (r ? r.t !== j?.r : true) && !(j && !r && j.up); });
+      for (const p of 'qma') await pool(work.filter(k => k[0] === p), k => reconcile(k, remote.get(k), n), 'Comparing:', p === 'q');
+      moved = Object.values(n.pulled).reduce((a, b) => a + b, 0) + n.removed;
+      if (moved) S.modules.sort((a, b) => a.createdAt - b.createdAt);
+      await pool(Object.keys(J).filter(k => J[k].up), k => pushOne(k, n), 'Uploading:');
+      const pushed = Object.values(n.pushed).reduce((a, b) => a + b, 0);
+      if (pushed) { for (const [k, j] of Object.entries(J)) if (!j.up && j.r && !remote.has(k)) remote.set(k, { id: SY.ids.get(k), t: j.r, gone: !!j.gone }); }
+      if (pushed || moved) {
+        const from = [...n.from].filter(Boolean), src = from.length === 1 ? ` from your ${from[0]}` : from.length > 1 ? ' from your other devices' : '';
+        const parts = [];
+        if (moved - n.removed) parts.push(`Downloaded ${describe(n.pulled)}${src}`);
+        if (n.merged) parts.push(`merged ${plural(n.merged, 'session')} that changed on both devices`);
+        if (n.removed) parts.push(`removed ${plural(n.removed, 'record')} deleted elsewhere`);
+        if (pushed) parts.push(`uploaded ${describe(n.pushed)}`);
+        syncLog(parts.join('; ').replace(/^./, c => c.toUpperCase()) + '.');
+      } else if (SY.wantLog) syncLog(`Checked with Google Drive: everything matches (${plural(S.questions.size, 'question')}, ${plural(S.modules.length, 'module')}, ${plural(S.attempts.length, 'session')}).`);
+      SY.wantLog = false;
       SY.last = Date.now();
       return pushed;
     } catch (err) {
       if (!err.auth) {
         console.error(err);
         SY.err = err instanceof TypeError ? (navigator.onLine ? 'Google Drive could not be reached' : '') : err.message;
+        if (SY.err) syncLog(`Sync stopped: ${SY.err}.`, true);
       }
-      return pushed;
+      return 0;
     } finally {
       saveJournal();
       SY.running = null; SY.bulk = false; syncMsg('');
-      if (pulled && SHELL.includes(S.view)) render();
-      if (SY.again) { const f = SY.full; SY.again = SY.full = false; syncNow(f); }
+      if ((moved && SHELL.includes(S.view)) || SY.curChanged) render();
+      SY.curChanged = false;
+      if (SY.again) { const f = SY.fresh; SY.again = SY.fresh = false; syncNow(f); }
     }
   })();
 }
@@ -1757,8 +1892,9 @@ function viewAccount() {
   return `<div class="acct-head">${avatar(u, true)}<div><h1 class="title">${esc(u.name || firstName(u))}</h1><p class="fine">${esc(u.email)}</p></div></div>
     <section class="block"><h2>Sync</h2>
       <p class="sync-status"><i class="dot ${syncState()}"></i><span class="sync-text">${esc(syncStatus())}</span></p>
-      <p class="fine">${SY.last ? `Last synced ${ago(SY.last)}.` : ''}${drive} Changes go to your Drive a few seconds after you make them.</p>
-      <div class="row"><button class="btn ghost" data-act="drive-now">Sync now</button></div></section>
+      <p class="fine">${SY.last ? `Last synced ${ago(SY.last)}. ` : ''}${pendingCount() ? `${plural(pendingCount(), 'change')} waiting to upload. ` : ''}${drive} This is your ${DEVICE_NAME}. Changes go to your Drive about ten seconds after you make them, and sign in with this same Google account on your other computers to see them there.</p>
+      <div class="row"><button class="btn ghost" data-act="drive-now">Sync now</button></div>
+      ${SY.log.length ? `<ul class="synclog">${SY.log.slice(0, 12).map(e => `<li class="${e.err ? 'err' : ''}"><time>${esc(ago(e.t))}</time>${esc(e.text)}</li>`).join('')}</ul>` : ''}</section>
     <section class="block"><h2>On this ${backend === 'server' ? 'computer' : 'browser'}</h2>
       <p>${plural(S.questions.size, 'question')}, ${plural(S.modules.length, 'module')} and ${plural(sessions, 'finished session')}${backend === 'server' ? ', in the data folder next to this app' : ''}.</p>${backupControls()}</section>
     <section class="block"><h2>Sign out</h2>
@@ -1773,7 +1909,7 @@ function toast(msg) {
 }
 // Called when a session ends: send it to Drive now rather than in a few seconds, and say so.
 async function afterSession() {
-  if (!SY.on || !tokenOk()) return;
+  if (!SY.on) return;
   await SY.running;
   if (await syncNow(false)) toast('Saved to Google Drive');
 }
@@ -1793,7 +1929,7 @@ async function signIn() {
     if (S.questions.size || S.attempts.length) {
       const done = S.attempts.filter(a => a.finishedAt).length;
       choice = await choose(`This browser has ${plural(S.questions.size, 'question')} and ${plural(done, 'finished session')} from before you signed in. Add them to ${user.email || 'your account'}? If you keep them separate, they come back when you sign out.`, [['add', 'Add them to my account'], ['keep', 'Keep them separate']]);
-      if (!choice) { SY.token = ''; SS.set('mb-drive-token', null); return; }
+      if (!choice) { SY.token = ''; return; }
     }
     if (choice === 'add' && !known) {
       // The guest space simply becomes the account's, sync history and all, and a new empty guest space starts.
@@ -1832,7 +1968,9 @@ async function signIn() {
   Object.assign(all[id], user);
   saveAccounts(all);
   LS.set('mb-active', id);
-  SY.user = { id, ...user }; SY.on = true; SY.err = ''; SY.last = 0;
+  SY.user = { id, ...user }; SY.on = true; SY.err = ''; SY.last = 0; SY.remote = null;
+  setToken(SY.token, Math.round((SY.exp - Date.now()) / 1000));
+  loadLog();
   S.notice = 'Signed in. Your progress now syncs with your Google Drive.'; S.noticeErr = false;
   render();
   syncNow(true);
@@ -1859,8 +1997,9 @@ async function leaveAccount(remove) {
   const u = SY.user, all = accounts();
   clearTimeout(SY.timer); SY.timer = 0;
   await SY.running;
-  Object.assign(SY, { on: false, user: null, token: '', exp: 0, ids: new Map(), usage: null, err: '', msg: '', last: 0 });
-  SS.set('mb-drive-token', null); LS.set('mb-active', null);
+  LS.set(tokenKey(), null);
+  Object.assign(SY, { on: false, user: null, token: '', exp: 0, ids: new Map(), remote: null, usage: null, err: '', msg: '', last: 0, log: [] });
+  LS.set('mb-active', null);
   if (backend === 'browser') {
     if (remove && all[u.id]) { await closeSpace(); await dropDb(all[u.id].db); LS.set(jKey(all[u.id].db), null); delete all[u.id]; saveAccounts(all); }
     await openSpace(guestDb());
@@ -1904,22 +2043,31 @@ function startAccounts() {
   if (!acc) { LS.set('mb-active', null); return; }
   SY.user = { id, ...acc }; SY.on = true;
   if (backend === 'browser') SPACE_DB = acc.db;
-  try { Object.assign(SY, JSON.parse(SS.get('mb-drive-token')) || {}); } catch {}
+  loadToken();
   loadGis().catch(() => {});
 }
-setInterval(() => { if (SY.on && tokenOk() && !document.hidden) syncNow(true); }, 120e3);
+// Every two minutes: renew the sign-in quietly before it runs out, and check Drive for changes from elsewhere.
+setInterval(async () => {
+  if (!SY.on || document.hidden) return;
+  if ((!SY.token || SY.exp - Date.now() < 10 * 60e3) && Date.now() - SY.silentAt > 5 * 60e3) await silentToken();
+  if (tokenOk()) syncNow(true);
+}, 120e3);
 document.addEventListener('visibilitychange', () => {
-  if (!SY.on || !tokenOk()) return;
-  // Leaving the tab sends what's waiting; coming back fetches what changed elsewhere.
-  syncNow(!document.hidden);
+  if (!SY.on) return;
+  // Leaving the tab sends what's waiting, with uploads allowed to finish after it; coming back fetches what changed elsewhere.
+  SY.hiding = document.hidden;
+  if (document.hidden) { if (tokenOk() && pendingCount()) syncNow(false); }
+  else syncNow(true);
 });
-addEventListener('online', () => { syncMsg(''); if (SY.on && tokenOk()) syncNow(true); });
+addEventListener('pagehide', () => { SY.hiding = true; if (SY.on && tokenOk() && pendingCount()) syncNow(false); });
+addEventListener('online', () => { syncMsg(''); if (SY.on) syncNow(true); });
 addEventListener('offline', () => syncMsg(''));
 addEventListener('beforeunload', e => { if (SY.bulk) { e.preventDefault(); e.returnValue = ''; } });
-// After a reload in a new tab the token is gone: the first click on a page outside a session brings it back.
+// When the sign-in has run out and could not be renewed quietly, a click on a page outside a session opens the
+// Google window (browsers only allow it from a click), at most once every five minutes.
 document.addEventListener('click', e => {
-  if (!SY.on || tokenOk() || SY.autoTried || !SHELL.includes(S.view) || e.target.closest('[data-act^="drive-"]')) return;
-  SY.autoTried = true; resumeSync();
+  if (!SY.on || tokenOk() || Date.now() - SY.autoAt < 5 * 60e3 || !SHELL.includes(S.view) || e.target.closest('[data-act^="drive-"]')) return;
+  SY.autoAt = Date.now(); resumeSync();
 }, true);
 
 // ---------- one-time migration ----------
@@ -1977,7 +2125,7 @@ async function migrateBrowserStore() {
   }
   if (S.questions.size) S.view = 'practice';
   render();
-  syncNow(true);
+  if (SY.on) syncNow(true);
   if (backend === 'server' && !S.offline) await migrateBrowserStore();
   // Dev hook: index.html?load=a.pdf,b.pdf imports files served next to the page.
   const load = new URLSearchParams(location.search).get('load');

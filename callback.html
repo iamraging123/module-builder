@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Signing in</title>
+</head>
+<body>
+<script>
+// Google sends the renewed sign-in here, in the address after #. This page only hands it to the Module Builder
+// page that opened it in a hidden frame, on this same site, and shows nothing itself.
+if (window.parent !== window) window.parent.postMessage('mb-token:' + location.hash, location.origin);
+</script>
+</body>
+</html>

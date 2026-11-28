@@ -458,3 +458,9 @@ table.bd td.b { width: 96px; padding-left: 12px; }
 .doc ul { padding-left: 22px; }
 .doc li + li { margin-top: 6px; }
 .doc footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 14px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 8px 20px; }
+
+/* Sync log on the Account page */
+.synclog { list-style: none; margin: 18px 0 0; padding: 0; display: grid; gap: 6px; font-size: 14px; }
+.synclog li { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: 12px; color: var(--ink); }
+.synclog time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.synclog li.err { color: var(--bad); }
