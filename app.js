@@ -615,6 +615,7 @@ function render() {
   $('#app').innerHTML = SHELL.includes(S.view) ? shell(html) : html + (S.ref && onMath ? refSheet() : '');
   if (S.view === 'test' || S.view === 'study') { updateClock(); const i = $('#spr'); if (i && !i.disabled) i.focus(); }
   if (S.view === 'check') updateClock();
+  drawCharts();
   // Load Google's sign-in script ahead of the click, so the sign-in window can open straight away.
   if (DRIVE_OK && document.querySelector('[data-act="drive-on"]')) loadGis().catch(() => {});
 }
@@ -840,9 +841,124 @@ function viewSkills() {
   const finished = S.attempts.filter(a => a.finishedAt).sort((a, b) => b.finishedAt - a.finishedAt);
   return `<h1 class="title">Skills</h1>${testPicker()}
     ${acc.total.n ? `<dl class="figs">${fig(acc.total.n, 'Answers checked')}${fig(pctOf(acc.total) + '%', 'Right overall')}${fig(still, 'Still missed')}${fig(`${seen} of ${all.length}`, 'Bank questions seen')}${fig(fmtDuration(time), 'Time practicing')}</dl>` : '<p class="lede">Answer some questions and your accuracy fills in here, skill by skill.</p>'}
+    ${progressSection()}
     <div class="map-key"><span>Percent right</span><span class="ramp"><i class="m0"></i><i class="m1"></i><i class="m2"></i><i class="m3"></i><i class="m4"></i></span><span>0 to 100%</span><span class="none-key"></span><span>Not tried</span></div>
     <div class="skills-layout"><div class="maps">${sections}</div>${panel}</div>
     ${finished.length ? `<section class="block"><h2>Recent sessions</h2><div class="list">${finished.slice(0, 8).map(a => { const t = tally(a); return `<button class="li li-btn" data-act="results" data-id="${a.id}"><div class="li-main"><div class="li-title">${esc(a.name)}</div><div class="li-meta">${a.mode === 'study' ? 'Study' : 'Test'}, ${shortDate(a.finishedAt)}</div></div><span class="score-s">${t.n ? `${t.c}/${t.n}` : '—'}</span></button>`; }).join('')}</div></section>` : ''}`;
+}
+
+// ---------- progress over time ----------
+// Every counted answer with the moment it was graded: when it was checked in a study session, else when the
+// test was finished. Grouped by calendar day, for the test being studied for.
+function dailyProgress() {
+  const t = curTest(), days = new Map();
+  for (const a of S.attempts.filter(a => a.finishedAt || a.mode === 'study')) {
+    for (const q of counted(a)) {
+      const g = grade(q, a);
+      if (g === null || !forTest(q, t)) continue;
+      const d = startOfDay(a.checkedAt?.[q.id] || a.finishedAt || a.startedAt);
+      const r = days.get(d) || { d, n: 0, c: 0 };
+      r.n++; if (g) r.c++;
+      days.set(d, r);
+    }
+  }
+  const list = [...days.values()].sort((x, y) => x.d - y.d);
+  // The trend is the accuracy over the seven days ending on each day, so one short session doesn't swing it.
+  for (const r of list) {
+    let n = 0, c = 0;
+    for (const o of list) if (o.d > r.d - 7 * DAY && o.d <= r.d) { n += o.n; c += o.c; }
+    r.wn = n; r.wc = c; r.w = Math.round(100 * c / n);
+    r.p = Math.round(100 * r.c / r.n);
+  }
+  return list;
+}
+function progressSection() {
+  const days = dailyProgress();
+  if (days.length < 2) return days.length ? `<section class="block progress"><h2>Progress</h2><p class="fine">Your accuracy over time shows up here once you’ve practised on a second day.</p></section>` : '';
+  const first = days[0], last = days[days.length - 1];
+  const change = last.w - first.w;
+  const span = Math.round((last.d - first.d) / DAY);
+  const recent = startOfDay(Date.now()) - last.d < 7 * DAY;
+  const lede = `${last.w}% right ${recent ? 'this past week' : `in the week to ${shortDate(last.d)}`}, ${change === 0 ? 'the same as' : `${change > 0 ? 'up' : 'down'} ${Math.abs(change)} points from`} when you started${span >= 14 ? ` ${Math.round(span / 7)} weeks ${recent ? 'ago' : 'earlier'}` : ''}.`;
+  return `<section class="block progress"><h2>Progress</h2><p class="fine">${lede}</p>
+    <div class="chart" data-chart="accuracy" role="img" aria-label="Accuracy over time, by day"></div>
+    <div class="chart-key"><span><i class="k-line"></i>Last 7 days</span><span><i class="k-dot"></i>Each day</span><span><i class="k-bar"></i>Answers that day, right in colour</span></div>
+    <details class="chart-table"><summary>As a table</summary><table><thead><tr><th>Day</th><th>Answered</th><th>Right</th><th>Last 7 days</th></tr></thead><tbody>${days.slice().reverse().map(r => `<tr><td>${dayLabel(r.d)}</td><td>${r.n}</td><td>${r.c} (${r.p}%)</td><td>${r.w}%</td></tr>`).join('')}</tbody></table></details></section>`;
+}
+const dayLabel = t => new Date(t).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+const CH = { days: null, obs: null };
+// The chart is drawn with the real width of its box, so labels keep their size on a phone as well as a monitor.
+function drawCharts() {
+  const box = document.querySelector('[data-chart="accuracy"]');
+  CH.obs?.disconnect(); CH.obs = null; CH.days = null;
+  if (!box) return;
+  CH.days = dailyProgress();
+  const draw = () => { if (box.isConnected && box.clientWidth) box.innerHTML = accuracyChart(CH.days, box.clientWidth); };
+  draw();
+  CH.obs = new ResizeObserver(draw); CH.obs.observe(box);
+}
+function accuracyChart(days, W) {
+  const narrow = W < 480;
+  const H = narrow ? 230 : 260, L = 38, R = 14, T = 12, strip = 44, gap = 26, B = 24;
+  const plotH = H - T - strip - gap - B, y0 = T + plotH, barTop = y0 + gap, barBot = barTop + strip;
+  // One day of room at each end, so the first and last dots are not cut by the frame. The axis runs to today
+  // while practice is recent, so a quiet week shows as a gap; after a longer break it ends at the last practice day.
+  const today = startOfDay(Date.now()), lastD = days[days.length - 1].d;
+  const t0 = days[0].d - DAY / 2, t1 = (today - lastD <= 14 * DAY ? today : lastD) + DAY / 2;
+  const x = t => L + (W - L - R) * (t - t0) / (t1 - t0);
+  const y = p => y0 - plotH * p / 100;
+  const dayW = Math.max(3, Math.min(18, (W - L - R) * DAY / (t1 - t0) - 2));
+  const maxN = Math.max(...days.map(r => r.n));
+  const grid = [0, 25, 50, 75, 100].map(p => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(p)}" y2="${y(p)}"/><text class="ax" x="${L - 8}" y="${y(p) + 4}" text-anchor="end">${p}</text>`).join('');
+  // Date labels: about one every 110 px, on day boundaries.
+  const spanDays = (t1 - t0) / DAY, want = Math.max(2, Math.floor((W - L - R) / 110));
+  const step = [1, 2, 3, 7, 14, 30, 60, 90, 180, 365].find(s => spanDays / s <= want) || 365;
+  const ticks = [];
+  for (let d = startOfDay(t1 - DAY / 2); d > t0; d -= step * DAY) ticks.unshift(d);
+  const axis = ticks.map(d => `<text class="ax" x="${x(d)}" y="${H - 6}" text-anchor="middle">${shortDate(d)}</text>`).join('');
+  const line = days.map((r, i) => `${i ? 'L' : 'M'}${x(r.d).toFixed(1)} ${y(r.w).toFixed(1)}`).join(' ');
+  const dots = days.map(r => `<circle class="dot" cx="${x(r.d).toFixed(1)}" cy="${y(r.p).toFixed(1)}" r="4"/>`).join('');
+  const bars = days.map(r => {
+    const h = strip * r.n / maxN, hc = strip * r.c / maxN, xl = (x(r.d) - dayW / 2).toFixed(1);
+    return `<rect class="bar" x="${xl}" y="${(barBot - h).toFixed(1)}" width="${dayW.toFixed(1)}" height="${h.toFixed(1)}" rx="1.5"/><rect class="bar-c" x="${xl}" y="${(barBot - hc).toFixed(1)}" width="${dayW.toFixed(1)}" height="${hc.toFixed(1)}" rx="1.5"/>`;
+  }).join('');
+  const tops = `<text class="ax" x="${L - 8}" y="${barTop + 4}" text-anchor="end">${maxN}</text><line class="grid" x1="${L}" x2="${W - R}" y1="${barBot}" y2="${barBot}"/>`;
+  // Hover targets: one invisible column per day, widest where days are sparse.
+  const hits = days.map((r, i) => {
+    const lo = i ? (x(days[i - 1].d) + x(r.d)) / 2 : L, hi = i < days.length - 1 ? (x(r.d) + x(days[i + 1].d)) / 2 : W - R;
+    return `<rect class="hit" data-i="${i}" x="${lo.toFixed(1)}" y="${T}" width="${(hi - lo).toFixed(1)}" height="${barBot - T}"/>`;
+  }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${grid}${tops}${axis}
+    <path class="trend" d="${line}"/>${dots}${bars}
+    <g class="cursor" hidden><line x1="0" x2="0" y1="${T}" y2="${barBot}"/><circle r="6"/></g>${hits}</svg><div class="tip" hidden></div>`;
+}
+// Crosshair and tooltip: the nearest day under the pointer, and keyboard-free on touch (tap a column).
+document.addEventListener('pointermove', chartHover);
+document.addEventListener('pointerdown', chartHover);
+document.addEventListener('pointerleave', e => { if (e.target.closest?.('.chart')) chartHide(); }, true);
+function chartHide() {
+  const box = document.querySelector('[data-chart="accuracy"]');
+  if (!box) return;
+  box.querySelector('.cursor')?.setAttribute('hidden', '');
+  box.querySelector('.tip')?.setAttribute('hidden', '');
+  box.querySelectorAll('.dot.on').forEach(d => d.classList.remove('on'));
+}
+function chartHover(e) {
+  const box = e.target.closest?.('.chart');
+  if (!box) { if (document.querySelector('.chart .tip:not([hidden])')) chartHide(); return; }
+  const hit = e.target.closest('.hit');
+  if (!hit || !CH.days) return;
+  const r = CH.days[+hit.dataset.i], svg = box.querySelector('svg'), dot = svg.querySelectorAll('.dot')[+hit.dataset.i];
+  const cx = +dot.getAttribute('cx'), cur = svg.querySelector('.cursor');
+  cur.removeAttribute('hidden');
+  cur.setAttribute('transform', `translate(${cx} 0)`);
+  cur.querySelector('circle').setAttribute('cy', dot.getAttribute('cy'));
+  svg.querySelectorAll('.dot.on').forEach(d => d.classList.remove('on')); dot.classList.add('on');
+  const tip = box.querySelector('.tip');
+  tip.innerHTML = `<b>${dayLabel(r.d)}</b><span>${r.c} of ${plural(r.n, 'answer')} right, ${r.p}%</span><span>Last 7 days: ${r.w}% (${r.wc} of ${r.wn})</span>`;
+  tip.removeAttribute('hidden');
+  const W = box.clientWidth, tw = tip.offsetWidth;
+  tip.style.left = `${Math.max(0, Math.min(W - tw, cx - tw / 2))}px`;
 }
 
 // ---------- Question bank ----------

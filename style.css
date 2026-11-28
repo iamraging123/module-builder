@@ -228,6 +228,34 @@ mark { background: linear-gradient(transparent 35%, var(--r) 35%, var(--r) 92%, 
 .figs div { display: flex; flex-direction: column-reverse; padding: 14px 16px; background: var(--surface); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); }
 .figs dd { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .figs dt { font-size: 13px; color: var(--muted); }
+/* Progress chart: one hue from the skill ramp, recessive grid, hover crosshair. */
+.progress { margin-top: 36px; }
+.progress .fine { margin: 0 0 14px; }
+.chart { position: relative; background: var(--surface); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); padding: 8px 6px 2px; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; font: 11.5px var(--font); }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .ax { fill: var(--faint); font-variant-numeric: tabular-nums; }
+.chart .trend { fill: none; stroke: var(--m3); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .dot { fill: var(--surface); stroke: var(--m3); stroke-width: 2; }
+.chart .dot.on { fill: var(--m3); }
+.chart .bar { fill: var(--soft); }
+.chart .bar-c { fill: var(--m2); }
+.chart .cursor line { stroke: var(--faint); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart .cursor circle { fill: none; stroke: var(--m3); stroke-width: 1.5; }
+.chart .hit { fill: transparent; cursor: crosshair; }
+.chart .tip { position: absolute; top: 4px; pointer-events: none; display: flex; flex-direction: column; gap: 1px; padding: 8px 11px; border-radius: 9px; background: var(--ink); color: var(--ground); font-size: 13px; line-height: 1.35; white-space: nowrap; box-shadow: var(--shadow); }
+.chart .tip b { font-weight: 600; margin-bottom: 2px; }
+.chart-key { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 2px 0; font-size: 13px; color: var(--muted); }
+.chart-key span { display: inline-flex; align-items: center; gap: 7px; }
+.chart-key i { display: inline-block; }
+.chart-key .k-line { width: 18px; height: 2px; background: var(--m3); border-radius: 1px; }
+.chart-key .k-dot { width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--m3); }
+.chart-key .k-bar { width: 10px; height: 12px; border-radius: 2px; background: linear-gradient(to top, var(--m2) 55%, var(--soft) 55%); }
+.chart-table { margin-top: 10px; font-size: 13.5px; color: var(--muted); }
+.chart-table summary { cursor: pointer; width: max-content; }
+.chart-table table { margin-top: 8px; border-collapse: collapse; color: var(--ink); font-variant-numeric: tabular-nums; }
+.chart-table th, .chart-table td { padding: 5px 14px 5px 0; text-align: left; border-bottom: 1px solid var(--line); font-weight: 500; }
+.chart-table th { color: var(--muted); font-weight: 500; font-size: 12.5px; }
 .map-key { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 30px 0 14px; font-size: 13px; color: var(--muted); }
 .ramp { display: inline-flex; gap: 2px; }
 .ramp i { width: 20px; height: 11px; border-radius: 2px; }
