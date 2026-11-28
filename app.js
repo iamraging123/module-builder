@@ -1050,7 +1050,7 @@ const A = {
 
   // Account and Google Drive sync
   'drive-on': () => signIn(),
-  'drive-now': () => { SY.wantLog = true; return tokenOk() ? syncNow(true) : resumeSync(); },
+  'drive-now': () => { SY.wantLog = true; SY.offline = false; return tokenOk() ? syncNow(true) : resumeSync(); },
   'drive-off': () => signOut(),
   'drive-wipe': () => deleteAccountData(),
   'guest-ok': () => { LS.set('mb-guest-ok', '1'); render(); },
@@ -1488,7 +1488,7 @@ const DRIVE_OK = !!GOOGLE_CLIENT_ID && !FRAMED;
 const PREFIX = { questions: 'q', modules: 'm', attempts: 'a' }, STORE_OF = { q: 'questions', m: 'modules', a: 'attempts' };
 const GAUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
 const SCOPES = `openid email profile ${DRIVE_SCOPE}`;
-const SY = { on: false, user: null, token: '', exp: 0, ids: new Map(), remote: null, listedAt: 0, usage: null, running: null, again: false, fresh: false, timer: 0, msg: '', err: '', last: 0, bulk: false, hiding: false, autoAt: 0, silentAt: 0, log: [], wantLog: false, curChanged: false };
+const SY = { on: false, user: null, token: '', exp: 0, ids: new Map(), remote: null, listedAt: 0, usage: null, running: null, again: false, fresh: false, timer: 0, msg: '', err: '', last: 0, bulk: false, hiding: false, offline: false, autoAt: 0, silentAt: 0, log: [], wantLog: false, curChanged: false };
 // Site storage can be blocked, and then even reading it throws.
 function store_(kind) { return { get: k => { try { return kind().getItem(k); } catch { return null; } }, set: (k, v) => { try { v == null ? kind().removeItem(k) : kind().setItem(k, v); } catch {} } }; }
 const LS = store_(() => localStorage);
@@ -1587,7 +1587,7 @@ function getToken(consent) {
 // the next click opens the Google window instead.
 let silentP = null;
 function silentToken() {
-  if (!SY.on || !SY.user || !navigator.onLine) return Promise.resolve(false);
+  if (!SY.on || !SY.user) return Promise.resolve(false);
   if (silentP) return silentP;
   return silentP = new Promise(res => {
     const nonce = uid(), f = document.createElement('iframe');
@@ -1799,7 +1799,6 @@ function syncNow(fresh = true) {
     const n = counts();
     let moved = 0;
     try {
-      if (!navigator.onLine) return 0;
       if (!tokenOk() && !(await silentToken())) return 0;
       SY.err = ''; syncMsg('Syncing');
       if (fresh || !SY.remote || Date.now() - SY.listedAt > 30e3) SY.remote = await driveList();
@@ -1825,13 +1824,18 @@ function syncNow(fresh = true) {
         syncLog(parts.join('; ').replace(/^./, c => c.toUpperCase()) + '.');
       } else if (SY.wantLog) syncLog(`Checked with Google Drive: everything matches (${plural(S.questions.size, 'question')}, ${plural(S.modules.length, 'module')}, ${plural(S.attempts.length, 'session')}).`);
       SY.wantLog = false;
-      SY.last = Date.now();
+      SY.last = Date.now(); SY.offline = false;
       return pushed;
     } catch (err) {
-      if (!err.auth) {
-        console.error(err);
-        SY.err = err instanceof TypeError ? (navigator.onLine ? 'Google Drive could not be reached' : '') : err.message;
-        if (SY.err) syncLog(`Sync stopped: ${SY.err}.`, true);
+      if (err.auth) return 0;
+      console.error(err);
+      if (err instanceof TypeError) {
+        // The request never reached Google: no connection, or something on the way blocking it.
+        if (!SY.offline) syncLog('Google Drive could not be reached. Will try again.', true);
+        SY.offline = true;
+      } else {
+        SY.err = err.message;
+        syncLog(`Sync stopped: ${SY.err}.`, true);
       }
       return 0;
     } finally {
@@ -1846,12 +1850,12 @@ function syncNow(fresh = true) {
 // One of ok, busy, paused, err: the colour of the dot by the account's picture.
 function syncState() {
   if (SY.err) return 'err';
-  if (!navigator.onLine || !tokenOk()) return 'paused';
+  if (SY.offline || !tokenOk()) return 'paused';
   return SY.msg || !SY.last ? 'busy' : 'ok';
 }
 function syncStatus() {
   if (SY.err) return `Sync stopped: ${SY.err}. Click to try again`;
-  if (!navigator.onLine) return 'Offline. Will sync when you’re back';
+  if (SY.offline) return 'Google Drive can’t be reached right now. Trying again every 2 minutes; click to try now';
   if (!tokenOk()) return 'Sync paused. Click to resume';
   return SY.msg || (SY.last ? 'Synced with Google Drive' : 'Connecting to Google Drive');
 }
@@ -1978,7 +1982,7 @@ async function signIn() {
 // Signing out on a shared computer should leave nothing behind, so removing this browser's copy is the default.
 async function signOut() {
   const u = SY.user, local = backend === 'browser';
-  if (tokenOk() && navigator.onLine && pendingCount()) {
+  if (tokenOk() && pendingCount()) {
     S.busy = 'Saving your last changes to Google Drive'; render();
     await SY.running; await syncNow(false);
     S.busy = ''; render();
@@ -2060,8 +2064,7 @@ document.addEventListener('visibilitychange', () => {
   else syncNow(true);
 });
 addEventListener('pagehide', () => { SY.hiding = true; if (SY.on && tokenOk() && pendingCount()) syncNow(false); });
-addEventListener('online', () => { syncMsg(''); if (SY.on) syncNow(true); });
-addEventListener('offline', () => syncMsg(''));
+addEventListener('online', () => { if (SY.on) syncNow(true); });
 addEventListener('beforeunload', e => { if (SY.bulk) { e.preventDefault(); e.returnValue = ''; } });
 // When the sign-in has run out and could not be renewed quietly, a click on a page outside a session opens the
 // Google window (browsers only allow it from a click), at most once every five minutes.
