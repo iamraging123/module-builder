@@ -1416,11 +1416,16 @@ async function handleFiles(files) {
         if (old) { q.addedAt = old.addedAt; q.seq = old.seq; q.tests = [...new Set([...(old.tests || []), ...(q.tests || [])])]; } else fresh++;
         S.questions.set(q.id, await saveQuestion(q));
       }
-      // A JSON set becomes a study module straight away, in the set's own order (once, even if imported again).
+      // A JSON set becomes a module straight away, in the set's own order (once, even if imported again): a study
+      // session unless the set says mode 'test', which makes a timed, Bluebook-style module.
       let added = '';
       if (set) {
         const ids = qs.map(q => q.id).join();
-        if (!S.modules.some(m => m.name === set.title && m.qids.join() === ids)) { await createModule(qs, set.title, null, 'study'); added = ' Study module added.'; }
+        if (!S.modules.some(m => m.name === set.title && m.qids.join() === ids)) {
+          const test = set.mode === 'test';
+          await createModule(qs, set.title, test ? set.seconds || defaultSeconds(qs) : null, set.mode);
+          added = test ? ' Test module added.' : ' Study module added.';
+        }
       }
       const manual = qs.filter(q => !q.correct).length;
       msgs.push(`${set ? set.title : f.name}: ${fresh} new${qs.length - fresh ? `, ${qs.length - fresh} already in the bank (updated)` : ''}${manual ? ` (${manual} without a readable answer key; you mark those yourself)` : ''}.${added}`);
@@ -1579,9 +1584,10 @@ async function restoreBackup(file) {
 }
 
 // ---------- JSON question sets ----------
-// Format: { module: { id, title }, rules: [{ id, text }], questions: [{ id, rule_id, based_on, section, domain, skill,
-//   type: 'multiple_choice' | 'student_produced', passage, prompt, choices: [{ id, text }], answer, accepted_answers, explanation }] }
-// See imports/practice-1-retest.json.
+// Format: { module: { id, title, test, mode: 'study' | 'test', minutes }, rules: [{ id, text }], questions: [{ id, rule_id,
+//   based_on, section, domain, skill, difficulty, type: 'multiple_choice' | 'student_produced', passage, prompt,
+//   choices: [{ id, text }], answer, accepted_answers, explanation }] }
+// See imports/practice-1-retest.json and docs/json-question-sets.md.
 async function importJsonSet(file) {
   let data;
   try { data = JSON.parse(await file.text()); } catch { throw new Error('it is not valid JSON'); }
@@ -1607,7 +1613,8 @@ async function importJsonSet(file) {
       addedAt, seq: i,
     };
   });
-  return { title: info.title || file.name.replace(/\.json$/i, ''), questions };
+  const minutes = +info.minutes || +info.suggested_time_minutes || 0;
+  return { title: info.title || file.name.replace(/\.json$/i, ''), questions, mode: info.mode === 'test' ? 'test' : 'study', seconds: minutes ? Math.round(minutes * 60) : null };
 }
 
 // ---------- accounts and Google Drive sync ----------

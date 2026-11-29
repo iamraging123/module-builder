@@ -375,7 +375,7 @@ table.bd td.b { width: 96px; padding-left: 12px; }
 
 /* text questions from JSON sets */
 .tq { display: block; max-width: 72ch; font-size: 17.5px; line-height: 1.65; }
-.tq > span { display: block; }
+.tq > span { display: block; white-space: pre-wrap; }
 .tq-note { font-size: 13.5px; color: var(--muted); margin-bottom: 10px; }
 .tq-passage { margin-bottom: 18px; }
 .tq-text { font-weight: 500; }
