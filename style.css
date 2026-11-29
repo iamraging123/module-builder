@@ -231,6 +231,11 @@ mark { background: linear-gradient(transparent 35%, var(--r) 35%, var(--r) 92%, 
 /* Progress chart: one hue from the skill ramp, recessive grid, hover crosshair. */
 .progress { margin-top: 36px; }
 .progress .fine { margin: 0 0 14px; }
+.prog-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 6px; }
+.prog-head h2 { margin: 0; }
+.prog-pick { position: relative; flex: 0 1 320px; min-width: 0; }
+.prog-pick select { width: 100%; font: inherit; font-size: 14px; color: var(--ink); padding: 6px 30px 6px 11px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5l3.5 3.5 3.5-3.5' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center; appearance: none; -webkit-appearance: none; text-overflow: ellipsis; }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .chart { position: relative; background: var(--surface); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); padding: 8px 6px 2px; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; font: 11.5px var(--font); }
 .chart .grid { stroke: var(--line); stroke-width: 1; }

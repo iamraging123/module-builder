@@ -128,7 +128,7 @@ const S = {
   questions: new Map(), modules: [], attempts: [],
   view: 'home', busy: '', notice: '', noticeErr: false,
   filter: { section: '', diff: new Set(), skills: new Set(), status: 'any' }, test: '',
-  skillsOpen: false,
+  skillsOpen: false, prog: '',
   form: { mode: 'test', count: null, minutes: null, timed: true, shuffle: false },
   cur: null, elim: false, nav: false, clockHidden: false, ref: false,
   rev: null,
@@ -850,12 +850,17 @@ function viewSkills() {
 // ---------- progress over time ----------
 // Every counted answer with the moment it was graded: when it was checked in a study session, else when the
 // test was finished. Grouped by calendar day, for the test being studied for.
-function dailyProgress() {
+// S.prog narrows it: '' = everything, 'sec:Math', 'dom:<domain>' or 'skill:<skill>'.
+function progMatch(sel = S.prog) {
+  const i = sel.indexOf(':'), kind = sel.slice(0, i), v = sel.slice(i + 1);
+  return kind === 'sec' ? q => q.section === v : kind === 'dom' ? q => q.domain === v : kind === 'skill' ? q => q.skill === v : () => true;
+}
+function dailyProgress(match = progMatch()) {
   const t = curTest(), days = new Map();
   for (const a of S.attempts.filter(a => a.finishedAt || a.mode === 'study')) {
     for (const q of counted(a)) {
       const g = grade(q, a);
-      if (g === null || !forTest(q, t)) continue;
+      if (g === null || !forTest(q, t) || !match(q)) continue;
       const d = startOfDay(a.checkedAt?.[q.id] || a.finishedAt || a.startedAt);
       const r = days.get(d) || { d, n: 0, c: 0 };
       r.n++; if (g) r.c++;
@@ -872,15 +877,27 @@ function dailyProgress() {
   }
   return list;
 }
+// The picker lists everything in the bank: each section, its domains and their skills, so one line can be followed.
+function progPicker() {
+  const all = bankQs(), opt = (v, label, pad = 0) => `<option value="${esc(v)}" ${v === S.prog ? 'selected' : ''}>${'\u2003'.repeat(pad)}${esc(label)}</option>`;
+  const groups = [...new Set(all.map(q => q.section))].map(sec => `<optgroup label="${esc(sec)}">${opt(`sec:${sec}`, `All of ${sec}`)}${skillTree(sec, all.filter(q => q.section === sec)).map(([d, sks]) => opt(`dom:${d}`, d) + sks.map(k => opt(`skill:${k}`, k, 1)).join('')).join('')}</optgroup>`).join('');
+  return `<label class="prog-pick"><span class="vh">Show progress in</span><select data-sel="prog">${opt('', 'Everything')}${groups}</select></label>`;
+}
 function progressSection() {
-  const days = dailyProgress();
-  if (days.length < 2) return days.length ? `<section class="block progress"><h2>Progress</h2><p class="fine">Your accuracy over time shows up here once you’ve practised on a second day.</p></section>` : '';
+  if (!S.prog.startsWith('skill:') && !S.prog.startsWith('dom:') && !S.prog.startsWith('sec:')) S.prog = '';
+  const days = dailyProgress(), head = `<div class="prog-head"><h2>Progress</h2>${progPicker()}</div>`;
+  const what = S.prog ? S.prog.slice(S.prog.indexOf(':') + 1) : '';
+  if (days.length < 2) {
+    if (!days.length && !S.prog) return '';
+    const msg = !days.length ? `No answers yet in ${esc(what)}.` : `${what ? `${esc(what)}: ` : ''}${days[0].c} of ${plural(days[0].n, 'answer')} right on ${dayLabel(days[0].d)}. The chart appears once you’ve practised on a second day.`;
+    return `<section class="block progress">${head}<p class="fine">${msg}</p></section>`;
+  }
   const first = days[0], last = days[days.length - 1];
   const change = last.w - first.w;
   const span = Math.round((last.d - first.d) / DAY);
   const recent = startOfDay(Date.now()) - last.d < 7 * DAY;
-  const lede = `${last.w}% right ${recent ? 'this past week' : `in the week to ${shortDate(last.d)}`}, ${change === 0 ? 'the same as' : `${change > 0 ? 'up' : 'down'} ${Math.abs(change)} points from`} when you started${span >= 14 ? ` ${Math.round(span / 7)} weeks ${recent ? 'ago' : 'earlier'}` : ''}.`;
-  return `<section class="block progress"><h2>Progress</h2><p class="fine">${lede}</p>
+  const lede = `${what ? `${esc(what)}: ` : ''}${last.w}% right ${recent ? 'this past week' : `in the week to ${shortDate(last.d)}`}, ${change === 0 ? 'the same as' : `${change > 0 ? 'up' : 'down'} ${Math.abs(change)} points from`} when you started${span >= 14 ? ` ${Math.round(span / 7)} weeks ${recent ? 'ago' : 'earlier'}` : ''}.`;
+  return `<section class="block progress">${head}<p class="fine">${lede}</p>
     <div class="chart" data-chart="accuracy" role="img" aria-label="Accuracy over time, by day"></div>
     <div class="chart-key"><span><i class="k-line"></i>Last 7 days</span><span><i class="k-dot"></i>Each day</span><span><i class="k-bar"></i>Answers that day, right in colour</span></div>
     <details class="chart-table"><summary>As a table</summary><table><thead><tr><th>Day</th><th>Answered</th><th>Right</th><th>Last 7 days</th></tr></thead><tbody>${days.slice().reverse().map(r => `<tr><td>${dayLabel(r.d)}</td><td>${r.n}</td><td>${r.c} (${r.p}%)</td><td>${r.w}%</td></tr>`).join('')}</tbody></table></details></section>`;
@@ -1344,6 +1361,11 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'file') { handleFiles([...e.target.files]); e.target.value = ''; }
+  if (e.target.dataset.sel === 'prog') {
+    S.prog = e.target.value;
+    const sec = e.target.closest('.progress');
+    if (sec) { sec.outerHTML = progressSection(); drawCharts(); document.querySelector('.progress select')?.focus(); }
+  }
 });
 // Files can be dropped anywhere outside a session.
 const canDrop = () => SHELL.includes(S.view) && !S.offline;
