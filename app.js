@@ -132,7 +132,7 @@ const S = {
   form: { mode: 'test', count: null, minutes: null, timed: true, shuffle: false },
   cur: null, elim: false, nav: false, clockHidden: false, ref: false,
   rev: null,
-  mistakeFilter: '', showCleared: false, skillSel: null, skillsOpen: false,
+  mistakeFilter: '', mistakeSec: '', showCleared: false, skillSel: null, skillsOpen: false,
 };
 
 // ---------- PDF import ----------
@@ -773,15 +773,27 @@ function moduleName(qs) {
 }
 
 // ---------- Mistakes ----------
+// Mistakes of one section only ('' = every section); shown as a control once mistakes span two sections.
+const mistakeSecs = items => [...Object.keys(TAXONOMY), ...new Set(items.map(([q]) => q.section))].filter((sec, i, a) => a.indexOf(sec) === i && items.some(([q]) => q.section === sec));
+function sectionPicker(items) {
+  const secs = mistakeSecs(items);
+  if (secs.length < 2) return '';
+  const open = sec => items.filter(([q, r]) => (!sec || q.section === sec) && r.status !== 'cleared').length;
+  return `<div class="test-pick"><span class="lab">Section</span>${seg('m-sec', [['', 'Both', open('')], ...secs.map(sec => [sec, sec, open(sec)])], S.mistakeSec)}</div>`;
+}
 function viewMistakes() {
   const rs = reviewState();
-  const items = [...rs].map(([id, r]) => [S.questions.get(id), r]).filter(([q]) => q);
-  if (!items.length) return `<h1 class="title">Mistakes</h1>${testPicker()}<p class="lede">Nothing here yet. Every question you get wrong lands here, comes back for review the next day, and clears after two right answers in a row.</p>`;
+  const all = [...rs].map(([id, r]) => [S.questions.get(id), r]).filter(([q]) => q);
+  if (!all.length) return `<h1 class="title">Mistakes</h1>${testPicker()}<p class="lede">Nothing here yet. Every question you get wrong lands here, comes back for review the next day, and clears after two right answers in a row.</p>`;
+  if (S.mistakeSec && !mistakeSecs(all).includes(S.mistakeSec)) S.mistakeSec = '';
+  const items = S.mistakeSec ? all.filter(([q]) => q.section === S.mistakeSec) : all;
   const due = items.filter(([, r]) => r.status === 'due'), later = items.filter(([, r]) => r.status === 'later'), cleared = items.filter(([, r]) => r.status === 'cleared');
   const open = [...due, ...later];
   const counts = Object.keys(REASONS).map(k => [k, open.filter(([, r]) => r.why?.reason === k).length]).filter(([, n]) => n);
   const untagged = open.filter(([, r]) => !r.why?.reason).length;
-  const f = S.mistakeFilter;
+  // A reason filter that no open mistake in this section carries falls back to all.
+  if (S.mistakeFilter && !(S.mistakeFilter === 'none' ? untagged : counts.some(([k]) => k === S.mistakeFilter))) S.mistakeFilter = '';
+  const f = S.mistakeFilter, inSec = S.mistakeSec ? ` in ${S.mistakeSec}` : '';
   const show = list => list.filter(([, r]) => !f || (f === 'none' ? !r.why?.reason : r.why?.reason === f));
   const row = ([q, r]) => `<div class="li mistake ${r.why?.reason ? 'r-' + r.why.reason : ''}">
       <div class="li-main"><div class="li-title">${esc(short(q.skill))}</div>
@@ -789,7 +801,7 @@ function viewMistakes() {
         <div class="li-meta">Missed ${r.wrongs === 1 ? 'once' : `${r.wrongs} times`}, last answered ${shortDate(r.last)}.${r.streak ? ` Right ${r.streak === 1 ? 'once' : 'twice'} since.` : ''}</div>
         ${r.why ? `<p class="why-note"><mark class="r-${r.why.reason}">${esc(REASONS[r.why.reason] || '')}</mark>${r.why.note ? ` ${esc(r.why.note)}` : ''}</p>` : ''}</div>
       <div class="li-acts"><span class="when ${r.status}">${r.status === 'due' ? 'Due now' : r.status === 'later' ? `Back ${shortDate(r.due)}` : 'Cleared'}</span>${r.status === 'cleared' ? '' : `<button class="btn ghost small" data-act="practise-one" data-id="${q.id}">Practice</button>`}</div></div>`;
-  let h = `<h1 class="title">Mistakes</h1>${testPicker()}<p class="lede">${due.length ? `${plural(due.length, 'question')} due for review now` : 'Nothing is due right now'}${later.length ? `, ${later.length} coming back later` : ''}${cleared.length ? `, ${cleared.length} cleared` : ''}.</p>`;
+  let h = `<h1 class="title">Mistakes</h1>${testPicker()}${sectionPicker(all)}<p class="lede">${due.length ? `${plural(due.length, 'question')} due for review now${inSec}` : `Nothing is due right now${inSec}`}${later.length ? `, ${later.length} coming back later` : ''}${cleared.length ? `, ${cleared.length} cleared` : ''}.</p>`;
   if (due.length) h += `<div class="row"><button class="btn big" data-act="retest-due">Review the ${due.length} due now</button></div>`;
   if (counts.length) {
     const total = open.length;
@@ -1245,9 +1257,10 @@ const A = {
   },
 
   // Mistakes and Skills
-  'retest-due'() { const rs = reviewState(); const qs = bankQs().filter(q => rs.get(q.id)?.status === 'due'); studySet(shuffle(qs), `Review, ${shortDate(Date.now())}`, Object.fromEntries(qs.map(q => [q.id, 'review']))); },
+  'retest-due'() { const rs = reviewState(), sec = S.mistakeSec; const qs = bankQs().filter(q => rs.get(q.id)?.status === 'due' && (!sec || q.section === sec)); studySet(shuffle(qs), `${sec ? `${sec} review` : 'Review'}, ${shortDate(Date.now())}`, Object.fromEntries(qs.map(q => [q.id, 'review']))); },
   'practise-one': d => { const q = S.questions.get(d.id); studySet([q], `Review: ${short(q.skill)}`, { [q.id]: 'review' }); },
   'm-filter': d => { S.mistakeFilter = d.v; render(); },
+  'm-sec': d => { S.mistakeSec = d.v; render(); },
   'show-cleared': () => { S.showCleared = true; render(); },
   'skill-sel': d => { S.skillSel = d.v; render(); if (innerWidth < 980) $('.panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
   // Five questions from one skill, new ones first, then ones still missed, then ones already right.
