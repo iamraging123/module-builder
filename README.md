@@ -15,7 +15,7 @@ Practice for the digital SAT and PSAT with questions from the College Board ques
    - **Skills**: every skill on the test, colored by how often you get it right, with buttons to drill one, and a progress chart of your accuracy day by day, for everything or for one section, domain or skill.
    - **Question bank**: your files, plus backup and restore.
 
-Math questions link to the Desmos calculator used on the test and include a formula reference.
+Math questions link to the Desmos calculator used on the test and include a formula reference. Questions cut from a PDF are white paper; **Blend images**, in the tools row of a session, recolours them to match the page, which matters most in dark mode.
 
 ## Your data
 

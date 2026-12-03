@@ -130,7 +130,7 @@ const S = {
   filter: { section: '', diff: new Set(), skills: new Set(), status: 'any' }, test: '',
   skillsOpen: false, prog: '',
   form: { mode: 'test', count: null, minutes: null, timed: true, shuffle: false },
-  cur: null, elim: false, nav: false, clockHidden: false, ref: false,
+  cur: null, elim: false, nav: false, clockHidden: false, ref: false, blend: false,
   rev: null,
   mistakeFilter: '', mistakeSec: '', showCleared: false, skillSel: null, skillsOpen: false,
 };
@@ -605,8 +605,12 @@ function content(c) {
 }
 function img(c) {
   if (!c) return '';
-  return `<img src="${c.url}" alt="" width="${c.w}" height="${c.h}" style="width:${Math.round(c.w / SCALE * ZOOM)}px">`;
+  return `<img class="crop" src="${c.url}" alt="" width="${c.w}" height="${c.h}" style="width:${Math.round(c.w / SCALE * ZOOM)}px">`;
 }
+// Question crops come out of the PDF on white paper. "Blend images" recolours them to sit on the page instead:
+// multiplied onto a light page, inverted and screened onto a dark one (see --crop-filter / --crop-blend in style.css).
+const applyBlend = () => document.documentElement.classList.toggle('blend', !!S.blend);
+const blendTool = q => q.stem?.url ? tick_('blend', '', 'Blend images', S.blend) : '';
 const SHELL = ['home', 'practice', 'mistakes', 'skills', 'bank', 'results', 'account'];
 function render() {
   const views = { account: viewAccount, home: viewStart, practice: viewPractice, mistakes: viewMistakes, skills: viewSkills, bank: viewBank, results: viewResults, test: viewTest, study: viewStudy, check: viewCheck, review: viewReview };
@@ -1033,7 +1037,7 @@ function viewTest() {
       <div class="prev">Answer preview: <span id="sprprev">${esc(ans || '')}</span></div>
       <p class="hint">Enter a whole number, decimal or fraction, such as 3.5 or 7/2. Up to 5 characters, or 6 with a minus sign.</p></div>`;
   }
-  const tools = `${q.section === 'Math' ? mathTools() : ''}<button data-act="exit">Save and exit</button>`;
+  const tools = `${q.section === 'Math' ? mathTools() : ''}${blendTool(q)}<button data-act="exit">Save and exit</button>`;
   return `<div class="bb">${topBar(a, tools)}
     <div class="bb-body"><div class="pane"><div class="inner"><div class="qbar"><span class="qnum">${a.idx + 1}</span>
         <button class="mark ${a.marked[qid] ? 'on' : ''}" data-act="mark"><i class="flag"></i>${a.marked[qid] ? 'Marked for review' : 'Mark for review'}</button>
@@ -1095,7 +1099,7 @@ function viewStudy() {
   return `<div class="focus"><header class="focus-bar"><div class="fb-title">${esc(a.name)}</div><span class="fine">${right} right, ${seen.length - right} missed</span><button class="link" data-act="exit">Save and exit</button><button class="btn ghost small" data-act="s-finish">End session</button></header>
     <div class="sprog" title="${right} right, ${seen.length - right} missed"><i class="r" style="width:${pct(right)}"></i><i class="w" style="width:${pct(seen.length - right)}"></i></div>
     <main class="study"><div class="s-meta"><b>Question ${a.idx + 1} of ${n}</b>${kind ? `<span class="kind ${kind}">${KIND_LABEL[kind]}</span>` : ''}<span>${esc([short(q.skill), q.difficulty].filter(Boolean).join(', '))}</span></div>
-      <div class="s-tools"><span class="s-clock"><span id="clock"></span><button class="link" data-act="clock">${S.clockHidden ? 'Show timer' : 'Hide timer'}</button></span><span class="s-right">${q.section === 'Math' ? mathTools() : ''}${q.type === 'mc' && !done ? crossToggle() : ''}</span></div>
+      <div class="s-tools"><span class="s-clock"><span id="clock"></span><button class="link" data-act="clock">${S.clockHidden ? 'Show timer' : 'Hide timer'}</button></span><span class="s-right">${q.section === 'Math' ? mathTools() : ''}${blendTool(q)}${q.type === 'mc' && !done ? crossToggle() : ''}</span></div>
       <div class="stem">${content(q.stem)}</div>${body}${feedback}
       <div class="s-acts">${done ? `<button class="btn big" data-act="s-next">${last ? 'See how it went' : 'Next question'}</button>` : `<button class="btn big" data-act="s-check" ${v ? '' : 'disabled'}>Check answer</button>${last ? '' : '<button class="link" data-act="s-next">Skip for now</button>'}`}
         ${a.idx ? '<button class="link s-prev" data-act="back">Previous question</button>' : ''}</div></main></div>`;
@@ -1154,6 +1158,7 @@ function viewReview() {
   const needSelf = !q.correct && v;
   return `<div class="focus"><header class="focus-bar"><div class="fb-title">${esc(a.name)}</div><span class="fine">Question ${i + 1} of ${qs.length}</span><button class="btn ghost small" data-act="to-results">Back to results</button></header>
     <main class="study"><div class="s-meta"><b class="res ${cls}">${word}</b><span>${esc([short(q.skill), q.difficulty].filter(Boolean).join(', '))}</span></div>
+      ${blendTool(q) ? `<div class="s-tools"><span></span><span class="s-right">${blendTool(q)}</span></div>` : ''}
       <div class="stem">${content(q.stem)}</div>${body}
       ${needSelf ? `${content(q.answerImg)}<div class="row"><span>The answer key couldn’t be read for this one. Did you get it?</span><button class="btn ghost small" data-act="self" data-v="1">Yes</button><button class="btn ghost small" data-act="self" data-v="0">No</button></div>` : ''}
       ${q.rationale ? `<div class="expl"><h4>Explanation</h4>${content(q.rationale)}</div>` : ''}
@@ -1319,6 +1324,7 @@ const A = {
   's-self'(d) { const a = S.cur; a.self[a.qids[a.idx]] = d.v === '1'; put('attempts', a); render(); },
   mark() { const a = S.cur, id = a.qids[a.idx]; a.marked[id] = !a.marked[id]; put('attempts', a); render(); },
   clock: () => { S.clockHidden = !S.clockHidden; render(); },
+  blend: () => { S.blend = !S.blend; LS.set('mb-blend', S.blend ? '1' : null); applyBlend(); render(); },
   nav: () => { S.nav = !S.nav; render(); },
   goto(d) { S.cur.idx = +d.i; S.nav = false; S.view = 'test'; render(); },
   back() { saveWhyNote(); if (S.cur.idx) { S.cur.idx--; S.nav = false; render(); if (S.view === 'study') scrollTo(0, 0); } },
@@ -2277,6 +2283,7 @@ async function migrateBrowserStore() {
     // Ask the browser not to clear this site's storage when space runs low.
     navigator.storage?.persist?.().catch(() => {});
   }
+  S.blend = LS.get('mb-blend') === '1'; applyBlend();
   if (!S.offline) {
     startAccounts();   // may switch to the signed-in account's space
     S.test = LS.get('mb-test') || '';

@@ -22,6 +22,7 @@
   --r-rule: #ffe066; --r-trap: #ffa3c7; --r-misread: #9ed3ff; --r-rushed: #ffc285; --r-slip: #a9e8bd; --r-none: #d9dce2;
   --r-ink: #1b1d21;
   --shadow: 0 1px 2px rgba(27, 29, 33, .06), 0 8px 24px rgba(27, 29, 33, .06);
+  --crop-filter: none; --crop-blend: multiply;
   --font: "Onest", "Segoe UI", system-ui, -apple-system, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
@@ -35,6 +36,7 @@
     --r-rule: #6e5a0a; --r-trap: #6b2846; --r-misread: #1d4a6c; --r-rushed: #6c4216; --r-slip: #1f5636; --r-none: #34373e;
     --r-ink: #eceef1;
     --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .3);
+    --crop-filter: invert(1) hue-rotate(180deg); --crop-blend: screen;
     color-scheme: dark;
   }
 }
@@ -48,6 +50,7 @@
   --r-rule: #6e5a0a; --r-trap: #6b2846; --r-misread: #1d4a6c; --r-rushed: #6c4216; --r-slip: #1f5636; --r-none: #34373e;
   --r-ink: #eceef1;
   --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .3);
+  --crop-filter: invert(1) hue-rotate(180deg); --crop-blend: screen;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -56,6 +59,8 @@ body { margin: 0; background: var(--ground); color: var(--ink); font: 16px/1.55 
 button, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 img { display: block; max-width: 100%; height: auto; }
+/* Question crops are white paper; with Blend images on they take the colour of whatever they sit on. */
+html.blend img.crop { filter: var(--crop-filter); mix-blend-mode: var(--crop-blend); }
 a { color: inherit; text-underline-offset: 3px; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 [hidden] { display: none !important; }
@@ -397,6 +402,9 @@ table.bd td.b { width: 96px; padding-left: 12px; }
 .bb-tools { display: flex; justify-content: flex-end; gap: 18px; align-items: center; font-size: 14px; }
 .bb-tools a, .bb-tools button { border: 0; background: none; padding: 0; font-weight: 600; color: var(--ink); text-decoration: none; }
 .bb-tools a:hover, .bb-tools button:hover { text-decoration: underline; }
+.bb-tools .tick { font-size: 14px; gap: 7px; }
+.bb-tools .tick:hover { text-decoration: none; }
+.s-right .tick { padding: 0; font-size: 14.5px; font-weight: 600; gap: 7px; }
 .bb-body { flex: 1; min-height: 0; display: flex; }
 .pane { flex: 1; min-width: 0; overflow: auto; padding-top: 28px; padding-bottom: 48px; padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); }
 .pane .inner { max-width: 1000px; margin: 0 auto; }
