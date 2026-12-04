@@ -183,9 +183,12 @@ def rate_batch(client, batch, args):
     text = next(b.text for b in resp.content if b.type == 'text')
     ratings = json.loads(text)['ratings']
     by_id = {r['id']: r for r in ratings}
+    # The model occasionally mis-copies an id; ratings come back in the order asked, so when the count
+    # matches, position is the safer key.
+    by_pos = len(ratings) == len(kept)
     out = []
-    for q in kept:
-        r = by_id.get(q['id'])
+    for i, q in enumerate(kept):
+        r = ratings[i] if by_pos else by_id.get(q['id'])
         if not r:
             print(f"  {q['id']}: no rating returned", file=sys.stderr)
             continue
