@@ -274,14 +274,16 @@ def groq_post(body, key):
             left = int(h.get('x-ratelimit-remaining-tokens') or 1e9)
             reset = h.get('x-ratelimit-reset-tokens') or ''
             if left < 5000:
-                secs = sum(float(n) * (60 if u == 'm' else 1) for n, u in re.findall(r'([\d.]+)(m|s)', reset)) or 60
+                secs = sum(float(n) * {'m': 60, 's': 1, 'ms': 0.001}[u] for n, u in re.findall(r'(\d+(?:\.\d+)?)(ms|m|s)', reset)) or 60
+                secs = min(secs, 300)
                 with groq_lock:
                     groq_wait_until = max(groq_wait_until, time.time() + secs + 1)
             return d
         except urllib.error.HTTPError as e:
             text = e.read().decode('utf-8', 'replace')[:300]
             if e.code == 429 or e.code >= 500:
-                wait = float(e.headers.get('retry-after') or 0) or min(120, 20 * (attempt + 1))
+                wait = min(600, float(e.headers.get('retry-after') or 0) or min(120, 20 * (attempt + 1)))
+                print(f'  HTTP {e.code}, waiting {wait:.0f}s: {text[:120]}', file=sys.stderr, flush=True)
                 with groq_lock:
                     groq_wait_until = max(groq_wait_until, time.time() + wait)
                 continue
@@ -426,14 +428,15 @@ def pick(qs, args):
     return qs
 
 
-def export(qs):
+def export(qs, quiet=False):
     # Everything rated so far: earlier entries in the file, then the data folder's, then this run's backup ratings.
     rated = load_ratings_file()
     rated.update({q['id']: q['rating'] for q in qs if q.get('rating')})
     rated.update(EXTRA)
     out = DATA / 'ratings.json'
     out.write_text(json.dumps({'kind': 'module-builder-ratings', 'exported': int(time.time() * 1000), 'ratings': rated}, ensure_ascii=False, indent=0), encoding='utf-8')
-    print(f'{len(rated)} ratings written to {out}')
+    if not quiet:
+        print(f'{len(rated)} ratings written to {out}')
 
 
 def main():
@@ -472,6 +475,14 @@ def main():
     if args.backup:
         pool_qs = load_backup(args.backup)
         known = load_ratings_file()
+        if LOG.exists():   # a run that stopped before exporting still left each rating in the log
+            for line in LOG.read_text(encoding='utf-8').splitlines():
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if d.get('id') and d['id'] not in known and 'score' in d:
+                    known[d['id']] = {k: v for k, v in d.items() if k not in ('id', 'section', 'skill')}
         for q in pool_qs:   # a rating already in ratings.json counts as done, so a rerun picks up where it stopped
             if not q.get('rating') and q['id'] in known:
                 q['rating'] = known[q['id']]
@@ -528,7 +539,9 @@ def main():
                 save(q, r, args.model)
                 scores.append(r['score'])
                 done += 1
-                print(f"  {r['score']:3d}  {q.get('section', '')[:4]:4}  {q.get('skill', '')[:38]:38}  {', '.join(r['concepts'])}  | {r['why']}")
+                print(f"  {r['score']:3d}  {q.get('section', '')[:4]:4}  {q.get('skill', '')[:38]:38}  {', '.join(r['concepts'])}  | {r['why']}", flush=True)
+            if args.backup and results:
+                export(pool_qs, quiet=True)
     mins = (time.time() - t0) / 60
     if scores:
         scores.sort()
