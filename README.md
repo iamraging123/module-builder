@@ -17,6 +17,20 @@ Practice for the digital SAT and PSAT with questions from the College Board ques
 
 Math questions link to the Desmos calculator used on the test and include a formula reference. Questions cut from a PDF are white paper; **Blend images**, in the tools row of a session, recolours them to match the page, which matters most in dark mode.
 
+## Difficulty ratings (optional)
+
+`rate.py` has Claude read every question in your data folder once and score it 0 to 100 on the question alone: how many steps it takes, how abstract it is, whether the obvious first move is a trap, how dense the text is. It also names the one to three concepts each question tests. Nothing about your own answers goes into the score, so it stays the same however you do.
+
+```powershell
+pip install anthropic
+python rate.py --limit 24 --sample   # try it on a spread of 24 first
+python rate.py                       # rate everything still unrated
+```
+
+It needs an API key from https://platform.claude.com/settings/keys saved on one line in `data/anthropic-key.txt` (the `data` folder is never committed). The cost was about half a cent per question with Claude Opus 5.5. Ratings are written into each question's record, so they travel in backups and through Google Drive sync, and the script also writes `data/ratings.json`: drop that file on the site anywhere else your bank lives (the GitHub Pages copy, another computer) and the ratings are applied to the matching questions there.
+
+In the app, Practice gets a **Hardness** filter (60+, 70+, 80+, 90+, with counts) and a **Hardest first** order, every question row shows its score and concepts, and Skills lists the hardest questions in your bank.
+
 ## Your data
 
 The PDFs are read in your browser, and your questions, modules and results save by themselves after every answer, in your browser on your device. Another browser or computer won't see them, and a private window doesn't keep them.

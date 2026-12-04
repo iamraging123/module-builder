@@ -172,6 +172,13 @@ body.dragging .dropveil { display: grid; }
 .li-main { flex: 1; min-width: 0; }
 .li-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .li-meta { font-size: 14px; color: var(--muted); }
+/* Difficulty rating, 0 to 100: a small numeric tag next to the skill; 80 and up gets the marker. */
+.hard { display: inline-block; margin-left: 8px; vertical-align: 1px; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 18px; min-width: 26px; text-align: center; padding: 0 6px; border-radius: 999px; background: var(--soft); color: var(--muted); }
+.hard.top { background: var(--marker); color: var(--marker-ink); }
+.s-meta .hard { margin-left: 0; }
+.hard-big { flex: none; width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; font-size: 17px; font-variant-numeric: tabular-nums; background: var(--soft); color: var(--ink); }
+.hardest .li-title { white-space: normal; }
+.field-note { margin: 8px 0 0; }
 .li-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px 16px; flex: none; }
 .score-s { font-weight: 700; font-variant-numeric: tabular-nums; }
 

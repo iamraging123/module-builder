@@ -127,7 +127,7 @@ async function storeQuestion(q) {
 const S = {
   questions: new Map(), modules: [], attempts: [],
   view: 'home', busy: '', notice: '', noticeErr: false,
-  filter: { section: '', diff: new Set(), skills: new Set(), status: 'any' }, test: '',
+  filter: { section: '', diff: new Set(), skills: new Set(), status: 'any', minHard: 0 }, test: '',
   skillsOpen: false, prog: '',
   form: { mode: 'test', count: null, minutes: null, timed: true, shuffle: false },
   cur: null, elim: false, nav: false, clockHidden: false, ref: false, blend: false,
@@ -467,7 +467,46 @@ function matching() {
     (!f.section || q.section === f.section) &&
     (!f.diff.size || f.diff.has(q.difficulty)) &&
     (!f.skills.size || f.skills.has(q.skill)) &&
+    (!f.minHard || hardOf(q) >= f.minHard) &&
     (!h || STATUS[f.status](h, q)));
+}
+// ---------- difficulty ratings ----------
+// rate.py asks Claude to score each question 0 to 100 on the question alone (steps, abstraction, traps, reading
+// load) and name the concepts it tests. The rating travels with the question: in backups, through Drive sync, and
+// in a ratings file dropped on the page. hardOf() is -1 for an unrated question, so "70+" never includes it.
+const HARD_STEPS = [60, 70, 80, 90];
+const hardOf = q => Number.isFinite(q.rating?.score) ? q.rating.score : -1;
+const hardTag = q => Number.isFinite(q.rating?.score) ? `<span class="hard ${q.rating.score >= 80 ? 'top' : ''}" title="${esc(`Difficulty ${q.rating.score} of 100. ${q.rating.why || ''}`)}">${q.rating.score}</span>` : '';
+const concepts = q => q.rating?.concepts?.length ? esc(q.rating.concepts.join(', ')) : '';
+const byHardest = (a, b) => hardOf(b) - hardOf(a);
+// A ratings file: { kind: 'module-builder-ratings', ratings: { <question id>: { score, concepts, why, model, at } } }.
+async function applyRatings(file) {
+  const data = JSON.parse(await file.text());
+  const all = Object.entries(data.ratings || {});
+  let applied = 0, same = 0, unknown = 0, i = 0;
+  for (const [id, r] of all) {
+    i++;
+    const q = S.questions.get(id);
+    if (!q) { unknown++; continue; }
+    if (q.rating && q.rating.at === r.at && q.rating.score === r.score) { same++; continue; }
+    S.busy = `Applying ratings — ${i} of ${all.length}`;
+    const p = $('#status-text'); if (p) p.textContent = S.busy; else render();
+    q.rating = { score: Math.max(0, Math.min(100, Math.round(+r.score || 0))), concepts: (r.concepts || []).slice(0, 3), why: r.why || '', model: r.model || '', at: r.at || Date.now() };
+    S.questions.set(id, await saveQuestion(q));
+    applied++;
+  }
+  return `${file.name}: difficulty ratings applied to ${plural(applied, 'question')}${same ? `, ${same} already had them` : ''}${unknown ? `, ${unknown} not in this bank` : ''}.`;
+}
+// A rating written straight into the data folder (by rate.py) is a change the app did not make itself, so
+// it would never reach Drive. On start-up, a question whose file is newer than its last sync is queued.
+function noteDiskEdits() {
+  if (!DRIVE_OK || backend !== 'server') return;
+  let n = 0;
+  for (const q of S.questions.values()) {
+    const j = J[`q-${q.id}`];
+    if (j && !j.up && j.t && q.updatedAt > j.t + 1000) { touched('questions', q.id); n++; }
+  }
+  if (n) console.info(`${n} questions changed on disk since the last sync; queued for upload.`);
 }
 function shuffle(arr) {
   const a = [...arr];
@@ -736,11 +775,14 @@ function viewPractice() {
   const qs = matching(), acc = accuracy();
   const n = Math.min(S.form.count ?? qs.length, qs.length);
   const mins = S.form.minutes ?? Math.round(defaultSeconds(qs.slice(0, n)) / 60);
-  const filtered = f.section || f.diff.size || f.skills.size || f.status !== 'any';
+  const filtered = f.section || f.diff.size || f.skills.size || f.status !== 'any' || f.minHard;
   const study = S.form.mode === 'study';
+  const rated = inSec.filter(q => hardOf(q) >= 0).length, hardCount = t => inSec.filter(q => hardOf(q) >= t).length;
   let h = `<h1 class="title">Practice</h1><p class="lede">Build a module from your bank: a timed test like the real thing, or a study session that checks each answer.</p>${testPicker()}<div class="builder">`;
   if (secs.length > 1) h += `<div class="field"><span class="lab">Section</span>${seg('f-section', [['', 'Both', all.length], ...secs.map(x => [x, x, all.filter(q => q.section === x).length])], f.section)}</div>`;
   if (diffs.length > 1) h += `<div class="field"><span class="lab">Difficulty</span><div class="ticks">${diffs.map(d => tick_('f-diff', d, d, f.diff.has(d), `<small>${count('difficulty', d)}</small>`)).join('')}</div></div>`;
+  if (rated) h += `<div class="field"><span class="lab">Hardness</span><div>${seg('f-hard', [['', 'Any', rated], ...HARD_STEPS.filter(t => hardCount(t)).map(t => [String(t), `${t}+`, hardCount(t)])], f.minHard ? String(f.minHard) : '')}
+    <p class="fine field-note">A 0 to 100 difficulty judged on the question itself, by its steps, abstraction and traps.${inSec.length - rated ? ` ${plural(inSec.length - rated, 'question')} not rated yet.` : ''}</p></div></div>`;
   if (hist.size) h += `<div class="field"><span class="lab">History</span>${seg('f-status', [['any', 'Any'], ['unseen', 'New to me', statusCount('unseen')], ['missed', 'Still missed', statusCount('missed')], ['ever', 'Ever missed', statusCount('ever')]], f.status)}</div>`;
   h += `<div class="field"><span class="lab">Skills</span><div><div class="row tight"><span>${f.skills.size ? plural(f.skills.size, 'skill') + ' chosen' : 'Any skill'}</span><button class="link" data-act="skills-toggle" aria-expanded="${!!S.skillsOpen}">${S.skillsOpen ? 'Hide the list' : 'Choose skills'}</button></div>
     ${S.skillsOpen ? `<div class="skill-list">${[...doms].map(([d, sk]) => `<div class="dom"><button class="dom-name" data-act="f-domain" data-v="${esc(d)}" title="Choose or clear every skill in ${esc(d)}">${esc(d)}</button>${[...sk].map(x => tick_('f-skill', x, x, f.skills.has(x), `<small>${count('skill', x)}</small>${accBadge(acc.skill.get(x))}`)).join('')}</div>`).join('')}</div>` : ''}</div></div>`;
@@ -750,6 +792,7 @@ function viewPractice() {
   h += `<div class="go"><p class="match">${qs.length ? `${plural(qs.length, 'question')} match${qs.length === 1 ? 'es' : ''}` : 'No questions match these filters.'}${filtered ? ` <button class="link" data-act="clear-filters">Clear filters</button>` : ''}</p>
     ${qs.length ? `<div class="opts"><label for="m-count">Use <input class="num" id="m-count" type="number" min="1" max="${qs.length}" value="${n}"> of them</label>
       <label class="check" for="m-shuffle"><input type="checkbox" id="m-shuffle" ${S.form.shuffle ? 'checked' : ''}> Shuffle</label>
+      ${qs.some(q => hardOf(q) >= 0) ? `<label class="check" for="m-hardest"><input type="checkbox" id="m-hardest" ${S.form.hardest ? 'checked' : ''}> Hardest first</label>` : ''}
       ${study ? '' : `<span class="check"><label class="check" for="m-timed"><input type="checkbox" id="m-timed" ${S.form.timed ? 'checked' : ''}> Timed</label><label for="m-min"><input class="num" id="m-min" type="number" min="1" value="${mins}" ${S.form.timed ? '' : 'disabled'}> min</label></span>`}</div>
     <button class="btn big" data-act="create">${study ? 'Start studying' : 'Start the test'}</button>` : ''}</div></div>`;
 
@@ -771,7 +814,7 @@ function viewPractice() {
 // Modules name themselves after the filters that built them, for example "Hard Math, Linear functions".
 function moduleName(qs) {
   const f = S.filter, sec = sectionOf(qs);
-  const head = [testsInBank().length > 1 && curTest() ? TEST_SHORT[curTest()] : '', { unseen: 'New', missed: 'Still missed', ever: 'Ever missed' }[f.status], f.diff.size ? ['Easy', 'Medium', 'Hard'].filter(d => f.diff.has(d)).join(' and ') : '', sec === 'Mixed' ? 'Both sections' : sec].filter(Boolean).join(' ');
+  const head = [testsInBank().length > 1 && curTest() ? TEST_SHORT[curTest()] : '', f.minHard ? `${f.minHard}+ hardness` : '', { unseen: 'New', missed: 'Still missed', ever: 'Ever missed' }[f.status], f.diff.size ? ['Easy', 'Medium', 'Hard'].filter(d => f.diff.has(d)).join(' and ') : '', sec === 'Mixed' ? 'Both sections' : sec].filter(Boolean).join(' ');
   const skills = [...new Set(qs.map(q => q.skill))];
   return head + (f.skills.size ? `, ${skills.length === 1 ? short(skills[0]) : plural(skills.length, 'skill')}` : '');
 }
@@ -800,8 +843,9 @@ function viewMistakes() {
   const f = S.mistakeFilter, inSec = S.mistakeSec ? ` in ${S.mistakeSec}` : '';
   const show = list => list.filter(([, r]) => !f || (f === 'none' ? !r.why?.reason : r.why?.reason === f));
   const row = ([q, r]) => `<div class="li mistake ${r.why?.reason ? 'r-' + r.why.reason : ''}">
-      <div class="li-main"><div class="li-title">${esc(short(q.skill))}</div>
+      <div class="li-main"><div class="li-title">${esc(short(q.skill))}${hardTag(q)}</div>
         <div class="li-meta">${esc([testsInBank().length > 1 ? (q.tests || []).map(t => TEST_SHORT[t]).join(' and ') : '', q.section, q.difficulty, q.source].filter(Boolean).join(', '))}</div>
+        ${concepts(q) ? `<div class="li-meta">${concepts(q)}</div>` : ''}
         <div class="li-meta">Missed ${r.wrongs === 1 ? 'once' : `${r.wrongs} times`}, last answered ${shortDate(r.last)}.${r.streak ? ` Right ${r.streak === 1 ? 'once' : 'twice'} since.` : ''}</div>
         ${r.why ? `<p class="why-note"><mark class="r-${r.why.reason}">${esc(REASONS[r.why.reason] || '')}</mark>${r.why.note ? ` ${esc(r.why.note)}` : ''}</p>` : ''}</div>
       <div class="li-acts"><span class="when ${r.status}">${r.status === 'due' ? 'Due now' : r.status === 'later' ? `Back ${shortDate(r.due)}` : 'Cleared'}</span>${r.status === 'cleared' ? '' : `<button class="btn ghost small" data-act="practise-one" data-id="${q.id}">Practice</button>`}</div></div>`;
@@ -830,6 +874,19 @@ function skillTree(sec, qs) {
   }
   return [...tree].map(([d, sks]) => [d, sks.filter(k => qs.some(q => q.skill === k))]).filter(([, sks]) => sks.length);
 }
+// "median 54, hardest 86" for a set of rated questions.
+function hardestLine(qs) {
+  const sc = qs.map(hardOf).filter(x => x >= 0).sort((a, b) => a - b);
+  return sc.length ? `median ${sc[sc.length >> 1]}, hardest ${sc[sc.length - 1]}` : '';
+}
+function hardestSection(all) {
+  const top = all.filter(q => hardOf(q) >= 0).sort(byHardest).slice(0, 12);
+  if (!top.length) return '';
+  const hist = history();
+  return `<section class="block hardest"><h2>Hardest questions</h2><p class="fine">The highest difficulty ratings in your bank. Build a whole set of them from Practice with the Hardness filter and “Hardest first”.</p>
+    <div class="list">${top.map(q => `<div class="li"><span class="hard-big">${hardOf(q)}</span><div class="li-main"><div class="li-title">${esc(short(q.skill))}</div><div class="li-meta">${esc([q.section, q.domain].filter(Boolean).join(', '))}${hist.has(q.id) ? hist.get(q.id).last === false ? '. Missed last time' : '. Got it right last time' : ''}</div>${concepts(q) ? `<div class="li-meta">${concepts(q)}</div>` : ''}</div>
+      <div class="li-acts"><button class="btn ghost small" data-act="practise-one" data-id="${q.id}">Practice</button></div></div>`).join('')}</div></section>`;
+}
 function viewSkills() {
   const all = bankQs(), acc = accuracy(), hist = history(), rs = reviewState();
   if (!all.length) return `<h1 class="title">Skills</h1><p class="lede">Add questions to your bank and answer a few, and every skill on the test shows up here with how you’re doing.</p>`;
@@ -851,7 +908,7 @@ function viewSkills() {
   const rules = [...new Set(qs.map(q => q.rationale?.rule).filter(Boolean))];
   const panel = `<aside class="panel" aria-live="polite"><p class="p-dom">${esc(qs[0].domain)}</p><h2>${esc(k)}</h2>
     ${r ? `<div class="p-big"><b>${pctOf(r)}%</b><span>right, ${r.c} of ${r.n}</span></div><div class="mtr"><i class="${level(pctOf(r))}" style="width:${pctOf(r)}%"></i></div>` : '<div class="p-big"><b>New</b><span>no answers yet</span></div>'}
-    <dl class="p-facts"><div><dt>Seen</dt><dd>${kSeen} of ${qs.length} in your bank</dd></div><div><dt>Mistakes open</dt><dd>${kDue}</dd></div></dl>
+    <dl class="p-facts"><div><dt>Seen</dt><dd>${kSeen} of ${qs.length} in your bank</dd></div><div><dt>Mistakes open</dt><dd>${kDue}</dd></div>${qs.some(q => hardOf(q) >= 0) ? `<div><dt>Hardness</dt><dd>${hardestLine(qs)}</dd></div>` : ''}</dl>
     ${rules.length ? `<h4>Rules from your question sets</h4>${rules.map(t => `<p class="rule">${esc(t)}</p>`).join('')}` : ''}
     <div class="row"><button class="btn" data-act="study-skill" data-v="${esc(k)}" ${qs.length ? '' : 'disabled'}>Study 5 new</button>${kDue ? `<button class="btn ghost" data-act="study-skill-missed" data-v="${esc(k)}">Review ${kDue} missed</button>` : ''}</div></aside>`;
   const finished = S.attempts.filter(a => a.finishedAt).sort((a, b) => b.finishedAt - a.finishedAt);
@@ -860,6 +917,7 @@ function viewSkills() {
     ${progressSection()}
     <div class="map-key"><span>Percent right</span><span class="ramp"><i class="m0"></i><i class="m1"></i><i class="m2"></i><i class="m3"></i><i class="m4"></i></span><span>0 to 100%</span><span class="none-key"></span><span>Not tried</span></div>
     <div class="skills-layout"><div class="maps">${sections}</div>${panel}</div>
+    ${hardestSection(all)}
     ${finished.length ? `<section class="block"><h2>Recent sessions</h2><div class="list">${finished.slice(0, 8).map(a => { const t = tally(a); return `<button class="li li-btn" data-act="results" data-id="${a.id}"><div class="li-main"><div class="li-title">${esc(a.name)}</div><div class="li-meta">${a.mode === 'study' ? 'Study' : 'Test'}, ${shortDate(a.finishedAt)}</div></div><span class="score-s">${t.n ? `${t.c}/${t.n}` : '—'}</span></button>`; }).join('')}</div></section>` : ''}`;
 }
 
@@ -1098,7 +1156,7 @@ function viewStudy() {
   const pct = k => `${100 * k / n}%`;
   return `<div class="focus"><header class="focus-bar"><div class="fb-title">${esc(a.name)}</div><span class="fine">${right} right, ${seen.length - right} missed</span><button class="link" data-act="exit">Save and exit</button><button class="btn ghost small" data-act="s-finish">End session</button></header>
     <div class="sprog" title="${right} right, ${seen.length - right} missed"><i class="r" style="width:${pct(right)}"></i><i class="w" style="width:${pct(seen.length - right)}"></i></div>
-    <main class="study"><div class="s-meta"><b>Question ${a.idx + 1} of ${n}</b>${kind ? `<span class="kind ${kind}">${KIND_LABEL[kind]}</span>` : ''}<span>${esc([short(q.skill), q.difficulty].filter(Boolean).join(', '))}</span></div>
+    <main class="study"><div class="s-meta"><b>Question ${a.idx + 1} of ${n}</b>${kind ? `<span class="kind ${kind}">${KIND_LABEL[kind]}</span>` : ''}<span>${esc([short(q.skill), q.difficulty].filter(Boolean).join(', '))}</span>${hardTag(q)}${done && concepts(q) ? `<span>${concepts(q)}</span>` : ''}</div>
       <div class="s-tools"><span class="s-clock"><span id="clock"></span><button class="link" data-act="clock">${S.clockHidden ? 'Show timer' : 'Hide timer'}</button></span><span class="s-right">${q.section === 'Math' ? mathTools() : ''}${blendTool(q)}${q.type === 'mc' && !done ? crossToggle() : ''}</span></div>
       <div class="stem">${content(q.stem)}</div>${body}${feedback}
       <div class="s-acts">${done ? `<button class="btn big" data-act="s-next">${last ? 'See how it went' : 'Next question'}</button>` : `<button class="btn big" data-act="s-check" ${v ? '' : 'disabled'}>Check answer</button>${last ? '' : '<button class="link" data-act="s-next">Skip for now</button>'}`}
@@ -1139,7 +1197,7 @@ function viewResults() {
     ${others.length > 1 ? `<p class="fine">Earlier attempts: ${others.filter(x => x.id !== a.id).map(x => { const k = tally(x); return `<button class="link" data-act="results" data-id="${x.id}">${k.c}/${k.n} on ${shortDate(x.finishedAt)}</button>`; }).join(', ')}</p>` : ''}
     <section class="block"><h2>Questions</h2><div class="list">${qs.map((q, i) => {
       const [cls, word] = verdict(grade(q, a), a.answers[q.id]);
-      return `<button class="li li-btn" data-act="review" data-i="${i}"><span class="qno">${i + 1}</span><span class="res ${cls}">${word}</span><div class="li-main"><div class="li-title">${esc(short(q.skill))}</div><div class="li-meta">${esc([q.section, q.difficulty].filter(Boolean).join(', '))}</div></div></button>`;
+      return `<button class="li li-btn" data-act="review" data-i="${i}"><span class="qno">${i + 1}</span><span class="res ${cls}">${word}</span><div class="li-main"><div class="li-title">${esc(short(q.skill))}${hardTag(q)}</div><div class="li-meta">${esc([q.section, q.difficulty].filter(Boolean).join(', '))}${concepts(q) ? `. ${concepts(q)}` : ''}</div></div></button>`;
     }).join('')}</div></section>
     <div class="cols"><section class="block"><h2>By skill</h2>${breakdown(a, 'skill')}</section><section class="block"><h2>By domain</h2>${breakdown(a, 'domain')}</section></div>`;
 }
@@ -1157,7 +1215,7 @@ function viewReview() {
   }
   const needSelf = !q.correct && v;
   return `<div class="focus"><header class="focus-bar"><div class="fb-title">${esc(a.name)}</div><span class="fine">Question ${i + 1} of ${qs.length}</span><button class="btn ghost small" data-act="to-results">Back to results</button></header>
-    <main class="study"><div class="s-meta"><b class="res ${cls}">${word}</b><span>${esc([short(q.skill), q.difficulty].filter(Boolean).join(', '))}</span></div>
+    <main class="study"><div class="s-meta"><b class="res ${cls}">${word}</b><span>${esc([short(q.skill), q.difficulty].filter(Boolean).join(', '))}</span>${hardTag(q)}${concepts(q) ? `<span>${concepts(q)}</span>` : ''}</div>
       ${blendTool(q) ? `<div class="s-tools"><span></span><span class="s-right">${blendTool(q)}</span></div>` : ''}
       <div class="stem">${content(q.stem)}</div>${body}
       ${needSelf ? `${content(q.answerImg)}<div class="row"><span>The answer key couldn’t be read for this one. Did you get it?</span><button class="btn ghost small" data-act="self" data-v="1">Yes</button><button class="btn ghost small" data-act="self" data-v="0">No</button></div>` : ''}
@@ -1228,12 +1286,14 @@ const A = {
   'f-status': d => { S.filter.status = d.v; resetCounts(); render(); },
   'f-mode': d => { S.form.mode = d.v; render(); },
   'skills-toggle': () => { S.skillsOpen = !S.skillsOpen; render(); },
-  'clear-filters'() { const f = S.filter; f.section = ''; f.diff.clear(); f.skills.clear(); f.status = 'any'; resetCounts(); render(); },
+  'clear-filters'() { const f = S.filter; f.section = ''; f.diff.clear(); f.skills.clear(); f.status = 'any'; f.minHard = 0; resetCounts(); render(); },
+  'f-hard': d => { S.filter.minHard = +d.v || 0; resetCounts(); render(); },
   async create() {
     let qs = matching();
     if (!qs.length) return;
     const n = Math.max(1, Math.min(+$('#m-count').value || qs.length, qs.length));
     if (S.form.shuffle) qs = shuffle(qs);
+    if (S.form.hardest) qs = [...qs].sort(byHardest);   // after the shuffle, so equal scores land in a random order
     qs = qs.slice(0, n);
     const study = S.form.mode === 'study';
     const seconds = !study && S.form.timed ? Math.max(1, Math.round(+$('#m-min').value || defaultSeconds(qs) / 60)) * 60 : null;
@@ -1376,6 +1436,7 @@ document.addEventListener('input', e => {
     if (S.form.minutes == null && $('#m-min')) { const qs = matching(); $('#m-min').value = Math.round(defaultSeconds(qs.slice(0, Math.min(S.form.count ?? qs.length, qs.length))) / 60); }
   } else if (t.id === 'm-min') S.form.minutes = +t.value || null;
   else if (t.id === 'm-shuffle') S.form.shuffle = t.checked;
+  else if (t.id === 'm-hardest') S.form.hardest = t.checked;
   else if (t.id === 'm-timed') { S.form.timed = t.checked; $('#m-min').disabled = !t.checked; }
 });
 document.addEventListener('change', e => {
@@ -1423,6 +1484,7 @@ async function handleFiles(files) {
       if (/\.jsonl$/i.test(f.name)) { msgs.push(await restoreBackup(f)); continue; }
       const isJson = /\.json$/i.test(f.name);
       if (!isJson && !window.pdfjsLib) throw new Error('the PDF reader could not be loaded; check your internet connection and reload');
+      if (isJson && /"kind"\s*:\s*"module-builder-ratings"/.test((await f.slice(0, 200).text()))) { msgs.push(await applyRatings(f)); continue; }
       const set = isJson ? await importJsonSet(f) : null;
       const qs = set ? set.questions : await importPdf(f, (i, n) => { S.busy = `Reading ${f.name} — question ${i} of ${n}`; const p = $('#status-text'); if (p) p.textContent = S.busy; else render(); });
       if (!qs.length) { msgs.push(`${f.name}: no questions found. Is it a question bank export?`); S.noticeErr = true; continue; }
@@ -1432,7 +1494,7 @@ async function handleFiles(files) {
         const p = $('#status-text'); if (p) p.textContent = S.busy;
         // A question already in the bank keeps its place and is updated, not duplicated.
         const old = S.questions.get(q.id);
-        if (old) { q.addedAt = old.addedAt; q.seq = old.seq; q.tests = [...new Set([...(old.tests || []), ...(q.tests || [])])]; } else fresh++;
+        if (old) { q.addedAt = old.addedAt; q.seq = old.seq; q.tests = [...new Set([...(old.tests || []), ...(q.tests || [])])]; if (old.rating && !q.rating) q.rating = old.rating; } else fresh++;
         S.questions.set(q.id, await saveQuestion(q));
       }
       // A JSON set becomes a module straight away, in the set's own order (once, even if imported again): a study
@@ -1860,7 +1922,13 @@ function mergeAttempt(x, xt, y, yt) {
 function mergeRecord(store, x, xt, y, yt) {
   if (store === 'attempts') return mergeAttempt(x, xt, y, yt);
   const [L, E] = xt >= yt ? [x, y] : [y, x];
-  if (store === 'questions' && (E.tests?.length || L.tests?.length)) return { ...L, tests: [...new Set([...(E.tests || []), ...(L.tests || [])])] };
+  if (store === 'questions') {
+    const out = { ...L };
+    if (E.tests?.length || L.tests?.length) out.tests = [...new Set([...(E.tests || []), ...(L.tests || [])])];
+    const rating = [L.rating, E.rating].filter(Boolean).sort((a, b) => (b.at || 0) - (a.at || 0))[0];
+    if (rating) out.rating = rating;
+    return out;
+  }
   return L;
 }
 async function fetchRemote(r) { return (await gfetch(`/drive/v3/files/${r.id}?alt=media`)).json(); }
@@ -2290,6 +2358,7 @@ async function migrateBrowserStore() {
     if (backend === 'browser') st = await readSpace();
     applyState(st);
     loadJournal();
+    noteDiskEdits();
   }
   if (S.questions.size) S.view = 'practice';
   render();
