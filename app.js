@@ -474,11 +474,30 @@ function matching() {
 // rate.py asks Claude to score each question 0 to 100 on the question alone (steps, abstraction, traps, reading
 // load) and name the concepts it tests. The rating travels with the question: in backups, through Drive sync, and
 // in a ratings file dropped on the page. hardOf() is -1 for an unrated question, so "70+" never includes it.
+// Hardness is a rank, not the model's raw number: every rated question is placed among the others in its
+// section of the bank, so "top 10%" is always the hardest tenth, whatever scale the rating model settled on.
 const HARD_STEPS = [60, 70, 80, 90];
-const hardOf = q => Number.isFinite(q.rating?.score) ? q.rating.score : -1;
-const hardTag = q => Number.isFinite(q.rating?.score) ? `<span class="hard ${q.rating.score >= 80 ? 'top' : ''}" title="${esc(`Difficulty ${q.rating.score} of 100. ${q.rating.why || ''}`)}">${q.rating.score}</span>` : '';
+const rawHard = q => Number.isFinite(q.rating?.score) ? q.rating.score : -1;
+let HP = new Map();
+function rankHardness() {
+  HP = new Map();
+  const bySec = new Map();
+  for (const q of S.questions.values()) if (rawHard(q) >= 0) { if (!bySec.has(q.section)) bySec.set(q.section, []); bySec.get(q.section).push(q); }
+  for (const qs of bySec.values()) {
+    qs.sort((a, b) => rawHard(a) - rawHard(b));
+    for (let i = 0; i < qs.length;) {
+      let j = i;
+      while (j < qs.length && rawHard(qs[j]) === rawHard(qs[i])) j++;
+      const pct = Math.round(100 * (i + (j - i) / 2) / qs.length);
+      for (let k = i; k < j; k++) HP.set(qs[k].id, pct);
+      i = j;
+    }
+  }
+}
+const hardOf = q => HP.has(q.id) ? HP.get(q.id) : -1;
+const hardTag = q => hardOf(q) >= 0 ? `<span class="hard ${hardOf(q) >= 90 ? 'top' : ''}" title="${esc(`Ranks above ${hardOf(q)}% of the ${q.section} questions in your bank; model score ${rawHard(q)} of 100. ${q.rating.why || ''}`)}">${hardOf(q)}</span>` : '';
 const concepts = q => q.rating?.concepts?.length ? esc(q.rating.concepts.join(', ')) : '';
-const byHardest = (a, b) => hardOf(b) - hardOf(a);
+const byHardest = (a, b) => hardOf(b) - hardOf(a) || rawHard(b) - rawHard(a);
 // A ratings file: { kind: 'module-builder-ratings', ratings: { <question id>: { score, concepts, why, model, at } } }.
 async function applyRatings(file) {
   const data = JSON.parse(await file.text());
@@ -652,6 +671,7 @@ const applyBlend = () => document.documentElement.classList.toggle('blend', !!S.
 const blendTool = q => q.stem?.url ? tick_('blend', '', 'Blend images', S.blend) : '';
 const SHELL = ['home', 'practice', 'mistakes', 'skills', 'bank', 'results', 'account'];
 function render() {
+  rankHardness();
   const views = { account: viewAccount, home: viewStart, practice: viewPractice, mistakes: viewMistakes, skills: viewSkills, bank: viewBank, results: viewResults, test: viewTest, study: viewStudy, check: viewCheck, review: viewReview };
   const onMath = (S.view === 'test' || S.view === 'study') && S.cur && S.questions.get(S.cur.qids[S.cur.idx])?.section === 'Math';
   const html = views[S.view]();
@@ -781,8 +801,8 @@ function viewPractice() {
   let h = `<h1 class="title">Practice</h1><p class="lede">Build a module from your bank: a timed test like the real thing, or a study session that checks each answer.</p>${testPicker()}<div class="builder">`;
   if (secs.length > 1) h += `<div class="field"><span class="lab">Section</span>${seg('f-section', [['', 'Both', all.length], ...secs.map(x => [x, x, all.filter(q => q.section === x).length])], f.section)}</div>`;
   if (diffs.length > 1) h += `<div class="field"><span class="lab">Difficulty</span><div class="ticks">${diffs.map(d => tick_('f-diff', d, d, f.diff.has(d), `<small>${count('difficulty', d)}</small>`)).join('')}</div></div>`;
-  if (rated) h += `<div class="field"><span class="lab">Hardness</span><div>${seg('f-hard', [['', 'Any', rated], ...HARD_STEPS.filter(t => hardCount(t)).map(t => [String(t), `${t}+`, hardCount(t)])], f.minHard ? String(f.minHard) : '')}
-    <p class="fine field-note">A 0 to 100 difficulty judged on the question itself, by its steps, abstraction and traps.${inSec.length - rated ? ` ${plural(inSec.length - rated, 'question')} not rated yet.` : ''}</p></div></div>`;
+  if (rated) h += `<div class="field"><span class="lab">Hardness</span><div>${seg('f-hard', [['', 'Any', rated], ...HARD_STEPS.filter(t => hardCount(t)).map(t => [String(t), `Top ${100 - t}%`, hardCount(t)])], f.minHard ? String(f.minHard) : '')}
+    <p class="fine field-note">Each question is ranked against the rest of its section by a difficulty judged on the question alone: its steps, abstraction and traps. Top 10% is the hardest tenth of your bank.${inSec.length - rated ? ` ${plural(inSec.length - rated, 'question')} not rated yet.` : ''}</p></div></div>`;
   if (hist.size) h += `<div class="field"><span class="lab">History</span>${seg('f-status', [['any', 'Any'], ['unseen', 'New to me', statusCount('unseen')], ['missed', 'Still missed', statusCount('missed')], ['ever', 'Ever missed', statusCount('ever')]], f.status)}</div>`;
   h += `<div class="field"><span class="lab">Skills</span><div><div class="row tight"><span>${f.skills.size ? plural(f.skills.size, 'skill') + ' chosen' : 'Any skill'}</span><button class="link" data-act="skills-toggle" aria-expanded="${!!S.skillsOpen}">${S.skillsOpen ? 'Hide the list' : 'Choose skills'}</button></div>
     ${S.skillsOpen ? `<div class="skill-list">${[...doms].map(([d, sk]) => `<div class="dom"><button class="dom-name" data-act="f-domain" data-v="${esc(d)}" title="Choose or clear every skill in ${esc(d)}">${esc(d)}</button>${[...sk].map(x => tick_('f-skill', x, x, f.skills.has(x), `<small>${count('skill', x)}</small>${accBadge(acc.skill.get(x))}`)).join('')}</div>`).join('')}</div>` : ''}</div></div>`;
@@ -814,7 +834,7 @@ function viewPractice() {
 // Modules name themselves after the filters that built them, for example "Hard Math, Linear functions".
 function moduleName(qs) {
   const f = S.filter, sec = sectionOf(qs);
-  const head = [testsInBank().length > 1 && curTest() ? TEST_SHORT[curTest()] : '', f.minHard ? `${f.minHard}+ hardness` : '', { unseen: 'New', missed: 'Still missed', ever: 'Ever missed' }[f.status], f.diff.size ? ['Easy', 'Medium', 'Hard'].filter(d => f.diff.has(d)).join(' and ') : '', sec === 'Mixed' ? 'Both sections' : sec].filter(Boolean).join(' ');
+  const head = [testsInBank().length > 1 && curTest() ? TEST_SHORT[curTest()] : '', f.minHard ? `Top ${100 - f.minHard}%` : '', { unseen: 'New', missed: 'Still missed', ever: 'Ever missed' }[f.status], f.diff.size ? ['Easy', 'Medium', 'Hard'].filter(d => f.diff.has(d)).join(' and ') : '', sec === 'Mixed' ? 'Both sections' : sec].filter(Boolean).join(' ');
   const skills = [...new Set(qs.map(q => q.skill))];
   return head + (f.skills.size ? `, ${skills.length === 1 ? short(skills[0]) : plural(skills.length, 'skill')}` : '');
 }
@@ -874,16 +894,18 @@ function skillTree(sec, qs) {
   }
   return [...tree].map(([d, sks]) => [d, sks.filter(k => qs.some(q => q.skill === k))]).filter(([, sks]) => sks.length);
 }
-// "median 54, hardest 86" for a set of rated questions.
+// How a skill's questions sit in the section's hardness ranking: "4 in the top 10% of Math".
 function hardestLine(qs) {
-  const sc = qs.map(hardOf).filter(x => x >= 0).sort((a, b) => a - b);
-  return sc.length ? `median ${sc[sc.length >> 1]}, hardest ${sc[sc.length - 1]}` : '';
+  const sc = qs.map(hardOf).filter(x => x >= 0);
+  if (!sc.length) return '';
+  const top = sc.filter(x => x >= 90).length;
+  return top ? `${plural(top, 'question')} in the top 10% of ${qs[0].section}` : `hardest ranks above ${Math.max(...sc)}% of ${qs[0].section}`;
 }
 function hardestSection(all) {
   const top = all.filter(q => hardOf(q) >= 0).sort(byHardest).slice(0, 12);
   if (!top.length) return '';
   const hist = history();
-  return `<section class="block hardest"><h2>Hardest questions</h2><p class="fine">The highest difficulty ratings in your bank. Build a whole set of them from Practice with the Hardness filter and “Hardest first”.</p>
+  return `<section class="block hardest"><h2>Hardest questions</h2><p class="fine">The questions ranked hardest within their section of your bank. Build a whole set of them from Practice with the Hardness filter and “Hardest first”.</p>
     <div class="list">${top.map(q => `<div class="li"><span class="hard-big">${hardOf(q)}</span><div class="li-main"><div class="li-title">${esc(short(q.skill))}</div><div class="li-meta">${esc([q.section, q.domain].filter(Boolean).join(', '))}${hist.has(q.id) ? hist.get(q.id).last === false ? '. Missed last time' : '. Got it right last time' : ''}</div>${concepts(q) ? `<div class="li-meta">${concepts(q)}</div>` : ''}</div>
       <div class="li-acts"><button class="btn ghost small" data-act="practise-one" data-id="${q.id}">Practice</button></div></div>`).join('')}</div></section>`;
 }
