@@ -426,18 +426,24 @@ function history() {
 // 'missed' = wrong (or omitted) the last time it was answered; 'ever' = wrong at least once, even if fixed since.
 // Accuracy per skill and per domain over every answer that counted (each time a question was answered, not just the latest).
 function accuracy() {
-  const by = { skill: new Map(), domain: new Map(), section: new Map(), diff: new Map(), total: { n: 0, c: 0 } };
-  const add = (map, k, g) => { const r = map.get(k) || { n: 0, c: 0 }; r.n++; if (g) r.c++; map.set(k, r); };
+  const by = { skill: new Map(), domain: new Map(), section: new Map(), diff: new Map(), total: { n: 0, c: 0, a: [] } };
+  const add = (map, k, g, h) => { const r = map.get(k) || { n: 0, c: 0, a: [] }; r.n++; if (g) r.c++; r.a.push({ h, g }); map.set(k, r); };
   const t = curTest();
   for (const a of S.attempts.filter(a => a.finishedAt || a.mode === 'study')) {
     for (const q of counted(a)) {
       const g = grade(q, a);
       if (g === null || !forTest(q, t)) continue;
-      add(by.skill, q.skill, g); add(by.domain, q.domain, g); add(by.section, q.section, g);
-      add(by.diff, `${q.section}|${q.difficulty}`, g);
-      by.total.n++; if (g) by.total.c++;
+      const h = hardFor(q);
+      add(by.skill, q.skill, g, h); add(by.domain, q.domain, g, h); add(by.section, q.section, g, h);
+      add(by.diff, `${q.section}|${q.difficulty}`, g, h);
+      by.total.n++; if (g) by.total.c++; by.total.a.push({ h, g });
     }
   }
+  // The hardness-adjusted score of each group, measured over that group's questions in the bank.
+  const bank = bankQs();
+  for (const key of ['skill', 'domain', 'section']) for (const [k, r] of by[key]) r.x = adjusted(r.a, bank.filter(q => q[key] === k));
+  for (const [k, r] of by.diff) { const [sec, d] = k.split('|'); r.x = adjusted(r.a, bank.filter(q => q.section === sec && q.difficulty === d)); }
+  by.total.x = adjusted(by.total.a, bank);
   return by;
 }
 // The test being studied for ('' = all), chosen at the top of Practice, Mistakes and Skills once the bank holds
@@ -495,6 +501,30 @@ function rankHardness() {
   }
 }
 const hardOf = q => HP.has(q.id) ? HP.get(q.id) : -1;
+// ---------- hardness-adjusted score ----------
+// A raw percent right rewards a diet of easy questions. The adjusted score fits a level to the answers (a miss on an
+// easy question pulls it down more than a miss on a hard one, and a right answer on a hard question lifts it more),
+// then reports the share of that part of the bank you'd be expected to get right at that level. The level is held
+// near the middle until the answers say otherwise, so a couple of lucky hits don't send it to the top.
+const hardFor = q => hardOf(q) >= 0 ? hardOf(q) : ({ Easy: 20, Medium: 50, Hard: 75 }[q.difficulty] ?? 50);
+const ADJ = { scale: 20, prior: 50, sd: 30 };
+const sig = z => 1 / (1 + Math.exp(-z));
+function fitLevel(answers) {
+  let best = ADJ.prior, bestLL = -Infinity;
+  for (let t = -40; t <= 140; t++) {
+    let ll = -((t - ADJ.prior) ** 2) / (2 * ADJ.sd ** 2);
+    for (const { h, g } of answers) ll += Math.log(sig((g ? 1 : -1) * (t - h) / ADJ.scale));
+    if (ll > bestLL) { bestLL = ll; best = t; }
+  }
+  return best;
+}
+// Expected percent right over a pool of questions (the raw percent when there is no pool to measure against).
+function adjusted(answers, pool) {
+  if (!answers.length) return null;
+  if (!pool.length) return Math.round(100 * answers.filter(a => a.g).length / answers.length);
+  const t = fitLevel(answers);
+  return Math.round(100 * pool.reduce((sum, q) => sum + sig((t - hardFor(q)) / ADJ.scale), 0) / pool.length);
+}
 const hardTag = q => hardOf(q) >= 0 ? `<span class="hard ${hardOf(q) >= 90 ? 'top' : ''}" title="${esc(`Ranks above ${hardOf(q)}% of the ${q.section} questions in your bank; model score ${rawHard(q)} of 100. ${q.rating.why || ''}`)}">${hardOf(q)}</span>` : '';
 const concepts = q => q.rating?.concepts?.length ? esc(q.rating.concepts.join(', ')) : '';
 const byHardest = (a, b) => hardOf(b) - hardOf(a) || rawHard(b) - rawHard(a);
@@ -648,10 +678,11 @@ const REASONS = {
 
 // ---------- accuracy helpers ----------
 const pctOf = r => Math.round(100 * r.c / r.n);
+const adjOf = r => r.x ?? pctOf(r);   // hardness-adjusted where it was worked out, else the raw percent
 const level = p => p < 60 ? 'low' : p < 80 ? 'mid' : 'high';
 function weakSkills(acc) {
-  return [...acc.skill].filter(([k, r]) => r.n >= 3 && pctOf(r) < 80 && bankQs().some(q => q.skill === k))
-    .sort((x, y) => pctOf(x[1]) - pctOf(y[1]) || y[1].n - x[1].n);
+  return [...acc.skill].filter(([k, r]) => r.n >= 3 && adjOf(r) < 80 && bankQs().some(q => q.skill === k))
+    .sort((x, y) => adjOf(x[1]) - adjOf(y[1]) || y[1].n - x[1].n);
 }
 
 // ---------- rendering ----------
@@ -733,8 +764,8 @@ function tick_(act, val, label, on, extra = '') {
 }
 function accBadge(r) {
   if (!r) return '';
-  const p = pctOf(r);
-  return `<em class="acc ${level(p)}" title="${r.c} right out of ${r.n} answered">${p}%</em>`;
+  const p = adjOf(r);
+  return `<em class="acc ${level(p)}" title="${p}% adjusted for hardness; ${r.c} right out of ${r.n} answered">${p}%</em>`;
 }
 function fmtDuration(sec) {
   const h = Math.floor(sec / 3600), m = Math.round(sec % 3600 / 60);
@@ -917,27 +948,28 @@ function viewSkills() {
   const fig = (v, l) => `<div><dd>${v}</dd><dt>${l}</dt></div>`;
   if (!S.skillSel || !all.some(q => q.skill === S.skillSel)) S.skillSel = weakSkills(acc)[0]?.[0] || all[0].skill;
   const tile = k => {
-    const r = acc.skill.get(k), p = r ? pctOf(r) : null, step = p == null ? 'none' : `m${Math.min(4, Math.floor(p / 20))}`;
-    return `<button class="tile ${step}" data-act="skill-sel" data-v="${esc(k)}" aria-pressed="${S.skillSel === k}" title="${esc(k)}"><span class="t-name">${esc(short(k))}</span><span class="t-pc">${p == null ? 'New' : p + '%'}</span><span class="t-n">${r ? r.n + ' answered' : 'not tried'}</span></button>`;
+    const r = acc.skill.get(k), p = r ? adjOf(r) : null, step = p == null ? 'none' : `m${Math.min(4, Math.floor(p / 20))}`;
+    return `<button class="tile ${step}" data-act="skill-sel" data-v="${esc(k)}" aria-pressed="${S.skillSel === k}" title="${esc(k)}${r ? `: ${p}% adjusted for hardness, ${r.c} of ${r.n} right` : ''}"><span class="t-name">${esc(short(k))}</span><span class="t-pc">${p == null ? 'New' : p + '%'}</span><span class="t-n">${r ? `${r.n} answered, ${pctOf(r)}% raw` : 'not tried'}</span></button>`;
   };
   const sections = [...new Set(all.map(q => q.section))].map(sec => {
     const qs = all.filter(q => q.section === sec), r = acc.section.get(sec);
-    return `<section class="map-sec"><h2>${esc(sec)}<span>${r ? `${pctOf(r)}% right over ${plural(r.n, 'answer')}` : 'No answers yet'}</span></h2>
+    return `<section class="map-sec"><h2>${esc(sec)}<span>${r ? `${adjOf(r)}% adjusted, ${pctOf(r)}% raw, over ${plural(r.n, 'answer')}` : 'No answers yet'}</span></h2>
       <div class="map">${skillTree(sec, qs).map(([d, sks]) => `<div class="map-dom"><h3>${esc(d)}</h3>${sks.map(tile).join('')}</div>`).join('')}</div></section>`;
   }).join('');
   const k = S.skillSel, r = acc.skill.get(k), qs = all.filter(q => q.skill === k);
   const kSeen = qs.filter(q => hist.has(q.id)).length, kDue = qs.filter(q => rs.get(q.id) && rs.get(q.id).status !== 'cleared').length;
   const rules = [...new Set(qs.map(q => q.rationale?.rule).filter(Boolean))];
   const panel = `<aside class="panel" aria-live="polite"><p class="p-dom">${esc(qs[0].domain)}</p><h2>${esc(k)}</h2>
-    ${r ? `<div class="p-big"><b>${pctOf(r)}%</b><span>right, ${r.c} of ${r.n}</span></div><div class="mtr"><i class="${level(pctOf(r))}" style="width:${pctOf(r)}%"></i></div>` : '<div class="p-big"><b>New</b><span>no answers yet</span></div>'}
+    ${r ? `<div class="p-big"><b>${adjOf(r)}%</b><span>adjusted for hardness; ${r.c} of ${r.n} right</span></div><div class="mtr"><i class="${level(adjOf(r))}" style="width:${adjOf(r)}%"></i></div>` : '<div class="p-big"><b>New</b><span>no answers yet</span></div>'}
     <dl class="p-facts"><div><dt>Seen</dt><dd>${kSeen} of ${qs.length} in your bank</dd></div><div><dt>Mistakes open</dt><dd>${kDue}</dd></div>${qs.some(q => hardOf(q) >= 0) ? `<div><dt>Hardness</dt><dd>${hardestLine(qs)}</dd></div>` : ''}</dl>
     ${rules.length ? `<h4>Rules from your question sets</h4>${rules.map(t => `<p class="rule">${esc(t)}</p>`).join('')}` : ''}
     <div class="row"><button class="btn" data-act="study-skill" data-v="${esc(k)}" ${qs.length ? '' : 'disabled'}>Study 5 new</button>${kDue ? `<button class="btn ghost" data-act="study-skill-missed" data-v="${esc(k)}">Review ${kDue} missed</button>` : ''}</div></aside>`;
   const finished = S.attempts.filter(a => a.finishedAt).sort((a, b) => b.finishedAt - a.finishedAt);
   return `<h1 class="title">Skills</h1>${testPicker()}
-    ${acc.total.n ? `<dl class="figs">${fig(acc.total.n, 'Answers checked')}${fig(pctOf(acc.total) + '%', 'Right overall')}${fig(still, 'Still missed')}${fig(`${seen} of ${all.length}`, 'Bank questions seen')}${fig(fmtDuration(time), 'Time practicing')}</dl>` : '<p class="lede">Answer some questions and your accuracy fills in here, skill by skill.</p>'}
+    ${acc.total.n ? `<dl class="figs">${fig(acc.total.n, 'Answers checked')}${fig(adjOf(acc.total) + '%', 'Adjusted for hardness')}${fig(pctOf(acc.total) + '%', 'Right, raw')}${fig(still, 'Still missed')}${fig(`${seen} of ${all.length}`, 'Bank questions seen')}${fig(fmtDuration(time), 'Time practicing')}</dl>
+    <p class="fine">Adjusted for hardness: the share of your bank you’d be expected to get right, given which questions you answered and how hard each ranks. A miss on an easy question costs more than a miss on a hard one, and a hard question answered right counts for more than an easy one.</p>` : '<p class="lede">Answer some questions and your accuracy fills in here, skill by skill.</p>'}
     ${progressSection()}
-    <div class="map-key"><span>Percent right</span><span class="ramp"><i class="m0"></i><i class="m1"></i><i class="m2"></i><i class="m3"></i><i class="m4"></i></span><span>0 to 100%</span><span class="none-key"></span><span>Not tried</span></div>
+    <div class="map-key"><span>Adjusted for hardness</span><span class="ramp"><i class="m0"></i><i class="m1"></i><i class="m2"></i><i class="m3"></i><i class="m4"></i></span><span>0 to 100%</span><span class="none-key"></span><span>Not tried</span></div>
     <div class="skills-layout"><div class="maps">${sections}</div>${panel}</div>
     ${hardestSection(all)}
     ${finished.length ? `<section class="block"><h2>Recent sessions</h2><div class="list">${finished.slice(0, 8).map(a => { const t = tally(a); return `<button class="li li-btn" data-act="results" data-id="${a.id}"><div class="li-main"><div class="li-title">${esc(a.name)}</div><div class="li-meta">${a.mode === 'study' ? 'Study' : 'Test'}, ${shortDate(a.finishedAt)}</div></div><span class="score-s">${t.n ? `${t.c}/${t.n}` : '—'}</span></button>`; }).join('')}</div></section>` : ''}`;
@@ -958,18 +990,19 @@ function dailyProgress(match = progMatch()) {
       const g = grade(q, a);
       if (g === null || !forTest(q, t) || !match(q)) continue;
       const d = startOfDay(a.checkedAt?.[q.id] || a.finishedAt || a.startedAt);
-      const r = days.get(d) || { d, n: 0, c: 0 };
-      r.n++; if (g) r.c++;
+      const r = days.get(d) || { d, n: 0, c: 0, a: [] };
+      r.n++; if (g) r.c++; r.a.push({ h: hardFor(q), g });
       days.set(d, r);
     }
   }
-  const list = [...days.values()].sort((x, y) => x.d - y.d);
-  // The trend is the accuracy over the seven days ending on each day, so one short session doesn't swing it.
+  const list = [...days.values()].sort((x, y) => x.d - y.d), pool = bankQs().filter(match);
+  // The trend is the score over the seven days ending on each day, so one short session doesn't swing it.
+  // p and w are adjusted for hardness; pr and wr are the raw percents.
   for (const r of list) {
-    let n = 0, c = 0;
-    for (const o of list) if (o.d > r.d - 7 * DAY && o.d <= r.d) { n += o.n; c += o.c; }
-    r.wn = n; r.wc = c; r.w = Math.round(100 * c / n);
-    r.p = Math.round(100 * r.c / r.n);
+    let n = 0, c = 0, all = [];
+    for (const o of list) if (o.d > r.d - 7 * DAY && o.d <= r.d) { n += o.n; c += o.c; all = all.concat(o.a); }
+    r.wn = n; r.wc = c; r.wr = Math.round(100 * c / n); r.w = adjusted(all, pool);
+    r.pr = Math.round(100 * r.c / r.n); r.p = adjusted(r.a, pool);
   }
   return list;
 }
@@ -985,18 +1018,18 @@ function progressSection() {
   const what = S.prog ? S.prog.slice(S.prog.indexOf(':') + 1) : '';
   if (days.length < 2) {
     if (!days.length && !S.prog) return '';
-    const msg = !days.length ? `No answers yet in ${esc(what)}.` : `${what ? `${esc(what)}: ` : ''}${days[0].c} of ${plural(days[0].n, 'answer')} right on ${dayLabel(days[0].d)}. The chart appears once you’ve practised on a second day.`;
+    const msg = !days.length ? `No answers yet in ${esc(what)}.` : `${what ? `${esc(what)}: ` : ''}${days[0].c} of ${plural(days[0].n, 'answer')} right on ${dayLabel(days[0].d)}, ${days[0].p}% adjusted for hardness. The chart appears once you’ve practised on a second day.`;
     return `<section class="block progress">${head}<p class="fine">${msg}</p></section>`;
   }
   const first = days[0], last = days[days.length - 1];
   const change = last.w - first.w;
   const span = Math.round((last.d - first.d) / DAY);
   const recent = startOfDay(Date.now()) - last.d < 7 * DAY;
-  const lede = `${what ? `${esc(what)}: ` : ''}${last.w}% right ${recent ? 'this past week' : `in the week to ${shortDate(last.d)}`}, ${change === 0 ? 'the same as' : `${change > 0 ? 'up' : 'down'} ${Math.abs(change)} points from`} when you started${span >= 14 ? ` ${Math.round(span / 7)} weeks ${recent ? 'ago' : 'earlier'}` : ''}.`;
+  const lede = `${what ? `${esc(what)}: ` : ''}${last.w}% adjusted for hardness ${recent ? 'this past week' : `in the week to ${shortDate(last.d)}`} (${last.wr}% raw), ${change === 0 ? 'the same as' : `${change > 0 ? 'up' : 'down'} ${Math.abs(change)} points from`} when you started${span >= 14 ? ` ${Math.round(span / 7)} weeks ${recent ? 'ago' : 'earlier'}` : ''}.`;
   return `<section class="block progress">${head}<p class="fine">${lede}</p>
-    <div class="chart" data-chart="accuracy" role="img" aria-label="Accuracy over time, by day"></div>
-    <div class="chart-key"><span><i class="k-line"></i>Last 7 days</span><span><i class="k-dot"></i>Each day</span><span><i class="k-bar"></i>Answers that day, right in colour</span></div>
-    <details class="chart-table"><summary>As a table</summary><table><thead><tr><th>Day</th><th>Answered</th><th>Right</th><th>Last 7 days</th></tr></thead><tbody>${days.slice().reverse().map(r => `<tr><td>${dayLabel(r.d)}</td><td>${r.n}</td><td>${r.c} (${r.p}%)</td><td>${r.w}%</td></tr>`).join('')}</tbody></table></details></section>`;
+    <div class="chart" data-chart="accuracy" role="img" aria-label="Score adjusted for hardness over time, by day"></div>
+    <div class="chart-key"><span><i class="k-line"></i>Last 7 days, adjusted</span><span><i class="k-dot"></i>Each day, adjusted</span><span><i class="k-bar"></i>Answers that day, right in colour</span></div>
+    <details class="chart-table"><summary>As a table</summary><table><thead><tr><th>Day</th><th>Answered</th><th>Right</th><th>Adjusted</th><th>Last 7 days</th></tr></thead><tbody>${days.slice().reverse().map(r => `<tr><td>${dayLabel(r.d)}</td><td>${r.n}</td><td>${r.c} (${r.pr}%)</td><td>${r.p}%</td><td>${r.w}%</td></tr>`).join('')}</tbody></table></details></section>`;
 }
 const dayLabel = t => new Date(t).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 const CH = { days: null, obs: null };
@@ -1068,7 +1101,7 @@ function chartHover(e) {
   cur.querySelector('circle').setAttribute('cy', dot.getAttribute('cy'));
   svg.querySelectorAll('.dot.on').forEach(d => d.classList.remove('on')); dot.classList.add('on');
   const tip = box.querySelector('.tip');
-  tip.innerHTML = `<b>${dayLabel(r.d)}</b><span>${r.c} of ${plural(r.n, 'answer')} right, ${r.p}%</span><span>Last 7 days: ${r.w}% (${r.wc} of ${r.wn})</span>`;
+  tip.innerHTML = `<b>${dayLabel(r.d)}</b><span>${r.c} of ${plural(r.n, 'answer')} right (${r.pr}%), ${r.p}% adjusted</span><span>Last 7 days: ${r.w}% adjusted, ${r.wc} of ${r.wn} right</span>`;
   tip.removeAttribute('hidden');
   const W = box.clientWidth, tw = tip.offsetWidth;
   tip.style.left = `${Math.max(0, Math.min(W - tw, cx - tw / 2))}px`;

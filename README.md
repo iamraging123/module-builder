@@ -12,7 +12,7 @@ Practice for the digital SAT and PSAT with questions from the College Board ques
    - **Get started**: step-by-step instructions, ticked off as you go, and how your progress is saved.
    - **Practice**: build your own module by section, difficulty, skill or history, as a timed test in the style of Bluebook or as a study session.
    - **Mistakes**: every question you got wrong. A miss comes back the next day, then 3 days later, and clears after two right answers in a row. After a miss you can note why (didn't know the rule, fell for a trap, misread, rushed, careless). A Section control narrows the page to Math or Reading and Writing.
-   - **Skills**: every skill on the test, colored by how often you get it right, with buttons to drill one, and a progress chart of your accuracy day by day, for everything or for one section, domain or skill.
+   - **Skills**: every skill on the test, colored by your score adjusted for hardness, with buttons to drill one, and a progress chart of that score day by day, for everything or for one section, domain or skill. The adjusted score is the share of that part of your bank you'd be expected to get right, worked out from which questions you answered and how hard each ranks: a miss on an easy question costs more than a miss on a hard one, and a hard question answered right counts for more. The raw percent right is shown next to it.
    - **Question bank**: your files, plus backup and restore.
 
 Math questions link to the Desmos calculator used on the test and include a formula reference. Questions cut from a PDF are white paper; **Blend images**, in the tools row of a session, recolours them to match the page, which matters most in dark mode.
