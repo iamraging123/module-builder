@@ -259,7 +259,9 @@ groq_wait_until = 0.0
 def groq_post(body, key):
     """One chat completion on Groq, paced to the per-minute token limit and retried on 429 and 5xx."""
     global groq_wait_until
-    for attempt in range(8):
+    attempt = 0
+    while attempt < 8:
+        attempt += 1
         with groq_lock:
             delay = groq_wait_until - time.time()
         if delay > 0:
@@ -280,10 +282,20 @@ def groq_post(body, key):
                     groq_wait_until = max(groq_wait_until, time.time() + secs + 1)
             return d
         except urllib.error.HTTPError as e:
-            text = e.read().decode('utf-8', 'replace')[:300]
+            text = e.read().decode('utf-8', 'replace')[:600]
+            if e.code == 429 and 'per day' in text:
+                # The free tier's daily budget is spent. Tokens come back on a rolling window, so wait as told
+                # (plus a little) and try again for as long as it takes; this does not count as a failure.
+                wait = float(e.headers.get('retry-after') or 60) + 5
+                m = re.search(r'Used (\d+), Requested (\d+)', text)
+                print(f'  daily token cap reached ({m.group(1) if m else "?"} used), waiting {wait:.0f}s', file=sys.stderr, flush=True)
+                with groq_lock:
+                    groq_wait_until = max(groq_wait_until, time.time() + wait)
+                attempt -= 1
+                continue
             if e.code == 429 or e.code >= 500:
-                wait = min(600, float(e.headers.get('retry-after') or 0) or min(120, 20 * (attempt + 1)))
-                print(f'  HTTP {e.code}, waiting {wait:.0f}s: {text[:120]}', file=sys.stderr, flush=True)
+                wait = min(600, float(e.headers.get('retry-after') or 0) or min(120, 20 * attempt))
+                print(f'  HTTP {e.code}, waiting {wait:.0f}s: {text[:200]}', file=sys.stderr, flush=True)
                 with groq_lock:
                     groq_wait_until = max(groq_wait_until, time.time() + wait)
                 continue
@@ -292,7 +304,7 @@ def groq_post(body, key):
                 continue
             raise RuntimeError(f'HTTP {e.code}: {text}')
         except (urllib.error.URLError, TimeoutError) as e:
-            time.sleep(10 * (attempt + 1))
+            time.sleep(10 * attempt)
             err = e
     raise RuntimeError(f'gave up after retries: {err if "err" in dir() else "rate limited"}')
 
