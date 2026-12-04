@@ -10,6 +10,11 @@ Usage:
   python rate.py                         # everything still unrated
   python rate.py --rerate --section Math # rate again, one section
   python rate.py --export                # write data/ratings.json for the site to import
+  python rate.py --backup my-backup.jsonl  # rate the questions in an "Export everything" backup instead
+
+A backup from another copy of the bank (the GitHub Pages site, another computer) holds the
+question images inside it, so its questions can be rated here without adding them to the
+data folder: the ratings go only into data/ratings.json, to be dropped on that site.
 
 The ratings file is how the ratings reach a copy of the bank that lives in a browser (the
 GitHub Pages site, another computer): drop it on the site like a backup, and it applies the
@@ -89,6 +94,35 @@ def read_key():
     sys.exit(f'No key: put it on one line in {f}, or set ANTHROPIC_API_KEY.')
 
 
+def load_backup(path):
+    """Questions from an 'Export everything' backup: one JSON record per line, images as data URLs."""
+    qs = []
+    with open(path, encoding='utf-8') as f:
+        head = json.loads(f.readline())
+        if head.get('app') != 'module-builder':
+            sys.exit(f'{path} is not a Module Builder backup.')
+        for line in f:
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            if rec.get('t') != 'question':
+                continue
+            q = rec['v']
+            q['_dir'] = None
+            qs.append(q)
+    return qs
+
+
+def load_ratings_file():
+    f = DATA / 'ratings.json'
+    if not f.exists():
+        return {}
+    try:
+        return json.loads(f.read_text(encoding='utf-8')).get('ratings', {})
+    except ValueError:
+        return {}
+
+
 def load_questions():
     qs = []
     for f in sorted((DATA / 'questions').glob('*/meta.json')):
@@ -102,15 +136,24 @@ def load_questions():
     return qs
 
 
-def img_block(path):
-    data = base64.standard_b64encode(path.read_bytes()).decode('ascii')
-    media = 'image/webp' if path.suffix == '.webp' else 'image/png'
+def img_block(src):
+    """src is a crop file path, or a data URL from a backup."""
+    if isinstance(src, str):
+        head, _, data = src.partition(',')
+        media = head[5:].split(';')[0] or 'image/png'
+        return {'type': 'image', 'source': {'type': 'base64', 'media_type': media, 'data': data}}
+    data = base64.standard_b64encode(src.read_bytes()).decode('ascii')
+    media = 'image/webp' if src.suffix == '.webp' else 'image/png'
     return {'type': 'image', 'source': {'type': 'base64', 'media_type': media, 'data': data}}
 
 
-def crop(qdir, name):
+def crop(q, name):
+    """The image for one part of a question: a file in its folder, or the data URL a backup carries."""
+    if q.get('_dir') is None:
+        part = q.get('choices', [])[int(name[1])] if name.startswith('c') else q.get(name)
+        return part.get('data') if isinstance(part, dict) and part.get('data') else None
     for ext in ('.png', '.webp'):
-        p = qdir / f'{name}{ext}'
+        p = q['_dir'] / f'{name}{ext}'
         if p.exists():
             return p
     return None
@@ -134,13 +177,13 @@ def question_blocks(n, q):
             body += f"\n({L}) {text_of(c)}"
         blocks.append({'type': 'text', 'text': body})
         return blocks
-    stem = crop(q['_dir'], 'stem')
+    stem = crop(q, 'stem')
     if not stem:
         return None
     blocks.append(img_block(stem))
     if q.get('type') == 'mc':
         for i, L in enumerate('ABCD'):
-            p = crop(q['_dir'], f'c{i}')
+            p = crop(q, f'c{i}')
             if p:
                 blocks.append({'type': 'text', 'text': f'Choice {L}:'})
                 blocks.append(img_block(p))
@@ -197,20 +240,26 @@ def rate_batch(client, batch, args):
 
 
 write_lock = threading.Lock()
+EXTRA = {}   # ratings of backup questions that are not in the data folder; they live only in data/ratings.json
 
 
 def save(q, r, model):
-    meta_path = q['_dir'] / 'meta.json'
+    now = int(time.time() * 1000)
+    rating = {'score': max(0, min(100, int(r['score']))), 'concepts': [c.strip() for c in r['concepts']][:3], 'why': r['why'].strip(), 'model': model, 'at': now}
     with write_lock:
-        meta = json.loads(meta_path.read_text(encoding='utf-8'))
-        now = int(time.time() * 1000)
-        meta['rating'] = {'score': max(0, min(100, int(r['score']))), 'concepts': [c.strip() for c in r['concepts']][:3], 'why': r['why'].strip(), 'model': model, 'at': now}
-        meta['updatedAt'] = now
-        tmp = meta_path.with_suffix('.json.tmp')
-        tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding='utf-8')
-        os.replace(tmp, meta_path)
+        q['rating'] = rating
+        if q.get('_dir') is None:
+            EXTRA[q['id']] = rating
+        else:
+            meta_path = q['_dir'] / 'meta.json'
+            meta = json.loads(meta_path.read_text(encoding='utf-8'))
+            meta['rating'] = rating
+            meta['updatedAt'] = now
+            tmp = meta_path.with_suffix('.json.tmp')
+            tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding='utf-8')
+            os.replace(tmp, meta_path)
         with LOG.open('a', encoding='utf-8') as f:
-            f.write(json.dumps({'id': q['id'], 'section': q.get('section'), 'skill': q.get('skill'), **meta['rating']}, ensure_ascii=False) + '\n')
+            f.write(json.dumps({'id': q['id'], 'section': q.get('section'), 'skill': q.get('skill'), **rating}, ensure_ascii=False) + '\n')
 
 
 def pick(qs, args):
@@ -228,7 +277,10 @@ def pick(qs, args):
 
 
 def export(qs):
-    rated = {q['id']: q['rating'] for q in qs if q.get('rating')}
+    # Everything rated so far: earlier entries in the file, then the data folder's, then this run's backup ratings.
+    rated = load_ratings_file()
+    rated.update({q['id']: q['rating'] for q in qs if q.get('rating')})
+    rated.update(EXTRA)
     out = DATA / 'ratings.json'
     out.write_text(json.dumps({'kind': 'module-builder-ratings', 'exported': int(time.time() * 1000), 'ratings': rated}, ensure_ascii=False, indent=0), encoding='utf-8')
     print(f'{len(rated)} ratings written to {out}')
@@ -250,12 +302,22 @@ def main():
     ap.add_argument('--effort', default='high', choices=['low', 'medium', 'high', 'xhigh', 'max'])
     ap.add_argument('--yes', action='store_true', help='skip the confirmation')
     ap.add_argument('--export', action='store_true', help='only write data/ratings.json from the ratings already saved')
+    ap.add_argument('--backup', default='', help='rate the questions in this "Export everything" .jsonl instead of the data folder')
     args = ap.parse_args()
     if args.export:
         return export(load_questions())
 
     client = anthropic.Anthropic(api_key=read_key(), max_retries=4)
-    qs = pick(load_questions(), args)
+    if args.backup:
+        pool_qs = load_backup(args.backup)
+        known = load_ratings_file()
+        for q in pool_qs:   # a rating already in ratings.json counts as done, so a rerun picks up where it stopped
+            if not q.get('rating') and q['id'] in known:
+                q['rating'] = known[q['id']]
+        print(f'{len(pool_qs)} questions in the backup, {sum(1 for q in pool_qs if q.get("rating"))} already rated.')
+    else:
+        pool_qs = load_questions()
+    qs = pick(pool_qs, args)
     if not qs:
         print('Nothing to rate.')
         return

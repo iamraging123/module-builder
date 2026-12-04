@@ -27,7 +27,7 @@ python rate.py --limit 24 --sample   # try it on a spread of 24 first
 python rate.py                       # rate everything still unrated
 ```
 
-It needs an API key from https://platform.claude.com/settings/keys saved on one line in `data/anthropic-key.txt` (the `data` folder is never committed). The cost was about half a cent per question with Claude Opus 5.5. Ratings are written into each question's record, so they travel in backups and through Google Drive sync, and the script also writes `data/ratings.json`: drop that file on the site anywhere else your bank lives (the GitHub Pages copy, another computer) and the ratings are applied to the matching questions there.
+It needs an API key from https://platform.claude.com/settings/keys saved on one line in `data/anthropic-key.txt` (the `data` folder is never committed). The cost was about half a cent per question with Claude Opus 5.5. Ratings are written into each question's record, so they travel in backups and through Google Drive sync, and the script also writes `data/ratings.json`: drop that file on the site anywhere else your bank lives (the GitHub Pages copy, another computer) and the ratings are applied to the matching questions there. If that other copy holds questions this folder doesn't, export everything from it (Question bank, Export everything) and run `python rate.py --backup that-file.jsonl`: the questions are rated from the backup without being added here, and go into `ratings.json` for you to drop back on that site.
 
 In the app, Practice gets a **Hardness** filter (60+, 70+, 80+, 90+, with counts) and a **Hardest first** order, every question row shows its score and concepts, and Skills lists the hardest questions in your bank.
 
